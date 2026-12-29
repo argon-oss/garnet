@@ -33,9 +33,13 @@ func (t Trailers) String() string {
 // CommitSpec describes the commit a mutation produces. State is taken from
 // the mutated task, not from the spec.
 type CommitSpec struct {
-	Agent   string
+	Agent string
+	// Subject is the commit subject without the "task N: " prefix.
 	Subject string
-	Reason  string
+	// SubjectFunc, when set, computes the subject after the mutation from
+	// the task before and after it; it takes precedence over Subject.
+	SubjectFunc func(prev, next *tasks.Task) string
+	Reason      string
 }
 
 // singleLine collapses whitespace and line breaks so a value is safe as one
@@ -98,7 +102,7 @@ func (s *Store) Update(id int, spec CommitSpec, mutate MutateFunc) (*tasks.Task,
 	if strings.TrimSpace(spec.Agent) == "" {
 		return nil, tasks.Errorf(tasks.CodeUsage, "commit for task %d requires an agent", id)
 	}
-	if strings.TrimSpace(spec.Subject) == "" {
+	if strings.TrimSpace(spec.Subject) == "" && spec.SubjectFunc == nil {
 		return nil, tasks.Errorf(tasks.CodeUsage, "commit for task %d requires a subject", id)
 	}
 	unlock, err := s.AcquireLock(spec.Agent)
@@ -135,7 +139,14 @@ func (s *Store) Update(id int, spec CommitSpec, mutate MutateFunc) (*tasks.Task,
 	if err != nil {
 		return nil, err
 	}
-	msg := fmt.Sprintf("task %d: %s", id, singleLine(spec.Subject))
+	subject := spec.Subject
+	if spec.SubjectFunc != nil {
+		subject = spec.SubjectFunc(t, next)
+	}
+	if strings.TrimSpace(subject) == "" {
+		return nil, tasks.Errorf(tasks.CodeInternal, "commit for task %d produced an empty subject", id)
+	}
+	msg := fmt.Sprintf("task %d: %s", id, singleLine(subject))
 	trailers := Trailers{Task: id, Agent: spec.Agent, State: next.State, Reason: spec.Reason}
 	if err := s.commitFile(rel, data, original, msg, trailers); err != nil {
 		return nil, err

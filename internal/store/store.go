@@ -209,9 +209,10 @@ func (s *Store) NextID() (int, error) {
 	return maxID + 1, nil
 }
 
-// taskDone reports whether task id exists and is done. Errors reading the
-// dependency are returned so callers can fail loudly.
-func (s *Store) taskDone(id int) (bool, error) {
+// TaskDone reports whether task id exists and is in state done. A missing
+// task reports false with no error; an unreadable or invalid task file
+// returns that error.
+func (s *Store) TaskDone(id int) (bool, error) {
 	t, _, err := s.LoadTask(id)
 	if err != nil {
 		if tasks.CodeOf(err) == tasks.CodeNotFound {
