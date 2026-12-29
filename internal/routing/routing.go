@@ -54,8 +54,11 @@ type Rule struct {
 	Budget Budget `json:"budget"`
 }
 
-// When is the task shape a rule applies to. Every present key must match;
-// values within a key are OR-ed.
+// When is the task shape a rule applies to. Every key present in the JSON
+// must match; values within a key are OR-ed. Keys absent from the JSON are
+// nil and do not constrain the rule. (The read live store also carries a
+// priorityAny key; it is deliberately not part of this frozen contract and
+// is rejected as an unknown field, as is any other unexpected key.)
 type When struct {
 	TagsAny  []string `json:"tagsAny"`
 	AreasAny []string `json:"areasAny"`
@@ -84,6 +87,15 @@ func (p *Policy) LeaseDuration() time.Duration {
 		return DefaultLeaseMinutes * time.Minute
 	}
 	return time.Duration(p.Defaults.LeaseMinutes) * time.Minute
+}
+
+// DefaultProject returns the project key used when add omits --project, or
+// "" when the policy sets none.
+func (p *Policy) DefaultProject() string {
+	if p == nil {
+		return ""
+	}
+	return p.Defaults.DefaultProject
 }
 
 // SyncEvery returns the default sync threshold from the policy.
@@ -154,6 +166,24 @@ func (p *Policy) validate() error {
 	if p.Schema != 1 {
 		return fmt.Errorf("schema must be 1, got %d", p.Schema)
 	}
+	for _, r := range p.Rules {
+		if r.When.TagsAny == nil && r.When.AreasAny == nil && r.When.SizeAny == nil {
+			return fmt.Errorf("rule %q has no when conditions", r.Name)
+		}
+		for key, vals := range map[string][]string{"tagsAny": r.When.TagsAny, "areasAny": r.When.AreasAny, "sizeAny": r.When.SizeAny} {
+			if vals == nil {
+				continue // key absent from the document: does not constrain
+			}
+			if len(vals) == 0 {
+				return fmt.Errorf("rule %q has an empty when.%s list", r.Name, key)
+			}
+			for _, v := range vals {
+				if strings.TrimSpace(v) == "" {
+					return fmt.Errorf("rule %q has an empty value in when.%s", r.Name, key)
+				}
+			}
+		}
+	}
 	if p.Defaults.LeaseMinutes < 0 {
 		return fmt.Errorf("defaults.lease_minutes must not be negative")
 	}
@@ -183,16 +213,6 @@ func (p *Policy) validate() error {
 		if r.Budget.ToolCalls < 0 || r.Budget.Minutes < 0 {
 			return fmt.Errorf("rule %q has a negative budget", r.Name)
 		}
-		if len(r.When.TagsAny) == 0 && len(r.When.AreasAny) == 0 && len(r.When.SizeAny) == 0 {
-			return fmt.Errorf("rule %q has no when conditions", r.Name)
-		}
-		for key, vals := range map[string][]string{"tagsAny": r.When.TagsAny, "areasAny": r.When.AreasAny, "sizeAny": r.When.SizeAny} {
-			for _, v := range vals {
-				if strings.TrimSpace(v) == "" {
-					return fmt.Errorf("rule %q has an empty value in when.%s", r.Name, key)
-				}
-			}
-		}
 	}
 	return nil
 }
@@ -200,7 +220,8 @@ func (p *Policy) validate() error {
 // Matches reports whether rule r applies to task t: every non-empty when key
 // must match, and a key matches when at least one of its values is present
 // (tagsAny intersects the tags, areasAny contains the area, sizeAny contains
-// the size). Present but empty lists match nothing.
+// the size). A key that is absent (nil) does not constrain the rule; a key
+// present with an empty list matches nothing.
 func (r Rule) Matches(t *tasks.Task) bool {
 	if t == nil {
 		return false

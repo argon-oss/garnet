@@ -242,6 +242,16 @@ func (s *Store) Create(t *tasks.Task, agent string) (*tasks.Task, string, error)
 			return nil, "", err
 		}
 	}
+	// Dependencies are part of the contract: a task may only depend on tasks
+	// that exist and parse.
+	for _, dep := range next.DependsOn {
+		if _, _, err := s.LoadTask(dep); err != nil {
+			if tasks.CodeOf(err) == tasks.CodeNotFound {
+				return nil, "", tasks.Errorf(tasks.CodeNotFound, "dependency %d does not exist", dep)
+			}
+			return nil, "", fmt.Errorf("check dependency %d: %w", dep, err)
+		}
+	}
 	if err := tasks.Validate(next); err != nil {
 		return nil, "", tasks.Errorf(tasks.CodeInvalidTask, "new task is invalid: %v", err)
 	}

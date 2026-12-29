@@ -192,6 +192,34 @@ func TestDefaultsAndFallbacks(t *testing.T) {
 	}
 }
 
+func TestDecodeWhenKeySemantics(t *testing.T) {
+	// A key absent from the JSON does not constrain; a present key with an
+	// empty list is rejected rather than silently ignored.
+	p, err := Decode([]byte(`{"schema":1,"rules":[{"name":"only-size","when":{"sizeAny":["S"]},"agent":"a"},{"name":"only-area","when":{"areasAny":["x/y"]},"agent":"b"}]}`))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if got := p.Resolve(task("anything", "S", "tag")); got.Agent != "a" || got.Rule != "only-size" {
+		t.Fatalf("absent keys must not constrain: %+v", got)
+	}
+	if got := p.Resolve(task("x/y", "L")); got.Agent != "b" || got.Rule != "only-area" {
+		t.Fatalf("absent keys must not constrain: %+v", got)
+	}
+	for _, doc := range []string{
+		`{"schema":1,"rules":[{"name":"r","when":{"tagsAny":[]},"agent":"a"}]}`,
+		`{"schema":1,"rules":[{"name":"r","when":{"areasAny":[],"sizeAny":["S"]},"agent":"a"}]}`,
+	} {
+		if _, err := Decode([]byte(doc)); err == nil || !strings.Contains(err.Error(), "empty when.") {
+			t.Fatalf("empty list must be rejected: %v", err)
+		}
+	}
+	// Rules are matched in order; a later rule with only sizeAny still
+	// applies when the earlier ones do not.
+	if got := p.Match(task("other", "S")); got == nil || got.Name != "only-size" {
+		t.Fatalf("Match = %+v", got)
+	}
+}
+
 func TestDecodeRejectsInvalidPolicies(t *testing.T) {
 	cases := []struct {
 		name string
@@ -209,7 +237,7 @@ func TestDecodeRejectsInvalidPolicies(t *testing.T) {
 		{"duplicate rule", `{"schema":1,"rules":[{"name":"r","when":{"sizeAny":["S"]},"agent":"a"},{"name":"r","when":{"sizeAny":["M"]},"agent":"b"}]}`, "duplicated"},
 		{"rule without agent", `{"schema":1,"rules":[{"name":"r","when":{"sizeAny":["S"]}}]}`, "no agent"},
 		{"rule without when", `{"schema":1,"rules":[{"name":"r","agent":"a"}]}`, "no when conditions"},
-		{"empty when list", `{"schema":1,"rules":[{"name":"r","when":{"tagsAny":[]},"agent":"a"}]}`, "no when conditions"},
+		{"empty when list", `{"schema":1,"rules":[{"name":"r","when":{"tagsAny":[]},"agent":"a"}]}`, "empty when.tagsAny list"},
 		{"empty when value", `{"schema":1,"rules":[{"name":"r","when":{"areasAny":[""]},"agent":"a"}]}`, "empty value in when.areasAny"},
 		{"negative budget", `{"schema":1,"rules":[{"name":"r","when":{"sizeAny":["S"]},"agent":"a","budget":{"toolCalls":-1}}]}`, "negative budget"},
 		{"trailing data", `{"schema":1}{}`, "trailing data"},

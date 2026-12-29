@@ -138,6 +138,16 @@ func (s *Store) LastCommit() (CommitInfo, error) {
 	return CommitInfo{SHA: sha, Subject: subject}, nil
 }
 
+// GitOutput runs a read-only git command in the store root and returns its
+// trimmed stdout.
+func (s *Store) GitOutput(args ...string) (string, error) {
+	out, err := s.runGit(args...)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
 // Head returns the full SHA of HEAD.
 func (s *Store) Head() (string, error) {
 	out, err := s.runGit("rev-parse", "HEAD")
