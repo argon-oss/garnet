@@ -32,7 +32,9 @@ Exit codes: 0 success, 1 domain refusal, 2 usage error.
 var commandHelp = map[string]string{
 	"add": `usage: garnet add <title> [flags]
 
-Create tasks/NNNN-slug.json in state inbox and commit it.
+Create tasks/NNNN-slug.json in state inbox and commit it. String flags and
+acceptance items are trimmed; blank values (or --accept items that are empty
+after trimming) are usage errors, and duplicate acceptance items are dropped.
 
 flags:
   --project P     project key (default from routing default_project)
@@ -63,7 +65,6 @@ agent are skipped and reported as "unrouted" on stderr.
 flags:
   --project P   only consider tasks of this project
   --agent A     only consider tasks routed to this agent
-  --explain     annotate why earlier tasks were skipped (table mode)
   --store PATH, --json
 `,
 	"claim": `usage: garnet claim <id> --agent A [--lease 60m] [--force] [--json]
@@ -89,9 +90,10 @@ agent. Blocked tasks are not reclaimable. Agent defaults to "human".
 `,
 	"block": `usage: garnet block <id> --agent A [--force] "reason"
 
-Owner (or "human" with --force): claimed -> blocked keeping the owner;
-ready -> blocked. Requires a non-empty reason (exit 2 otherwise). The reason
-is recorded in the commit subject and the Reason trailer.
+The id and reason go in either order. Owner (or "human" with --force):
+claimed -> blocked keeping the owner; ready -> blocked. Requires a non-empty
+reason (exit 2 otherwise). The reason is recorded in the commit subject and
+the Reason trailer.
 `,
 	"unblock": `usage: garnet unblock <id> --agent A [--json]
 
@@ -131,12 +133,15 @@ older than 10 minutes. --init-gitconfig writes the default bot gitconfig
 to $GARNET_GITCONFIG (else ~/.local/share/argon/gitconfig) only when the
 file does not exist; it refuses to overwrite.
 `,
-	"sync": `usage: garnet sync [--sync-every N] [--force] [--dry-run] [--json]
+	"sync": `usage: garnet sync [--sync-every N] [--force] [--dry-run] [--agent A] [--json]
 
 Refuses on a dirty store. Fetches origin, pulls --rebase when behind, and
 pushes when ahead >= N (default from routing.json defaults.sync_every, else 5)
-or with --force. Verifies origin/main is an ancestor of HEAD before pushing;
-never force-pushes. --dry-run reports the plan without pulling or pushing.
+or with --force. Takes the store lock for the duration of a real sync (a held
+lock is a store_locked refusal, with --agent A recorded as the holder, default
+human); --dry-run only reads refs and skips the lock.
+Verifies origin/main is an ancestor of HEAD before pushing; never
+force-pushes. --dry-run reports the plan without pulling or pushing.
 `,
 }
 
@@ -228,6 +233,30 @@ func validSize(s string) bool {
 		}
 	}
 	return false
+}
+
+// nonBlank returns the elements of vals that have non-whitespace content.
+func nonBlank(vals []string) []string {
+	var out []string
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// acceptanceItems trims and dedupes --accept values. A value that is empty
+// after trimming is a usage error rather than being dropped silently.
+func acceptanceItems(vals []string) ([]string, error) {
+	out := make([]string, 0, len(vals))
+	for _, v := range vals {
+		if strings.TrimSpace(v) == "" {
+			return nil, usagef("--accept must not be blank")
+		}
+		out = append(out, strings.TrimSpace(v))
+	}
+	return dedupe(out), nil
 }
 
 func dedupe(in []string) []string {
@@ -429,4 +458,4 @@ func leaseOrDefault(p *parsed, policy *routing.Policy) (time.Duration, error) {
 }
 
 // leaseFlagDef is shared by claim and renew.
-var leaseFlagDef = flagDef{name: "lease", kind: flagDuration, value: "DUR", usage: "lease duration (default 60m or routing defaults.lease_minutes)"}
+var leaseFlagDef = flagDef{name: "lease", kind: flagDuration}

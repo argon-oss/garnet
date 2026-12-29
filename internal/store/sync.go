@@ -262,8 +262,11 @@ type SyncOptions struct {
 	// Force pushes regardless of the ahead threshold.
 	Force bool
 	// DryRun reports the plan without fetching, pulling, pushing or
-	// mutating refs.
+	// mutating refs. Dry-run is read-only and does not take the store lock.
 	DryRun bool
+	// Agent is recorded as the lock holder while a real sync runs; empty
+	// defaults to "human".
+	Agent string
 }
 
 // SyncAction is one planned or executed step, used by --dry-run output.
@@ -295,9 +298,22 @@ func (s *Store) branchConflict(err error) error {
 // at least Every commits (or when Force is set). It never force-pushes: before
 // pushing it verifies origin/main is an ancestor of HEAD, rebases once more
 // if it is not, then fails with sync_conflict if the histories still diverge.
+// A real sync takes the store lock like any mutation and releases it on every
+// return path; DryRun only reads refs and does not take the lock.
 func (s *Store) Sync(opts SyncOptions) (*SyncResult, error) {
 	if opts.Every <= 0 {
 		return nil, tasks.Errorf(tasks.CodeUsage, "sync-every must be positive")
+	}
+	if !opts.DryRun {
+		agent := opts.Agent
+		if strings.TrimSpace(agent) == "" {
+			agent = tasks.HumanActor
+		}
+		unlock, err := s.AcquireLock(agent)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
 	}
 	if err := s.ensureClean(); err != nil {
 		return nil, err

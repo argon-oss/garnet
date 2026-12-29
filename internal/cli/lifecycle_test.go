@@ -96,6 +96,166 @@ func TestAddCommandUsageErrors(t *testing.T) {
 	}
 }
 
+func TestAddDependencyValidationAndIDLimit(t *testing.T) {
+	f := newFixture(t)
+	// Self-dependency: the next id is 6, so --depends 6 is the task itself.
+	f.fail(tasks.CodeInvalidTask, "add", "Self", "--project", "glyph", "--depends", "6")
+	// Missing dependency stays not_found.
+	f.fail(tasks.CodeNotFound, "add", "Missing", "--project", "glyph", "--depends", "99")
+	// A cycle among existing tasks is rejected when a new task joins it: make
+	// 3 depend on 4 and 4 depend on 3 on disk, then add a task depending on 3.
+	for id, dep := range map[int]int{3: 4, 4: 3} {
+		rel := "tasks/" + zeroPad4(id) + "-cycle.json"
+		f.writeTask(id, rel, []int{dep})
+	}
+	git(t, f.dir, "add", "-A")
+	git(t, f.dir, "commit", "-q", "-m", "seed: cycle")
+	obj := f.fail(tasks.CodeInvalidTask, "add", "Joins cycle", "--project", "glyph", "--depends", "3")
+	if !strings.Contains(obj["error"].(string), "cycle") {
+		t.Fatalf("error = %v", obj["error"])
+	}
+	// An acyclic chain (6 -> 1 -> nothing) is accepted.
+	f.ok("add", "Valid dep", "--project", "glyph", "--depends", "1")
+
+	// An idea id cannot be a dependency.
+	f2 := newFixture(t)
+	idea := &tasks.Task{Schema: 1, ID: 7, Title: "An idea", Kind: tasks.KindIdea, State: tasks.StateInbox, Created: "2026-12-20", Updated: "2026-12-20"}
+	writeStoreFile(t, f2.dir, "tasks/0007-idea.json", taskJSON(t, idea))
+	git(t, f2.dir, "add", "tasks/0007-idea.json")
+	git(t, f2.dir, "commit", "-q", "-m", "seed: idea")
+	obj = f2.fail(tasks.CodeInvalidTask, "add", "Depends on idea", "--project", "glyph", "--depends", "7")
+	if !strings.Contains(obj["error"].(string), "idea") {
+		t.Fatalf("error = %v", obj["error"])
+	}
+	if before := f2.commitCount(); f2.stateOf(5) != "inbox" {
+		t.Fatalf("unexpected state after refused add: %s (commits %s)", f2.stateOf(5), before)
+	}
+	// ready re-validates the dependencies of the promoted task.
+	f3 := newFixture(t)
+	git(t, f3.dir, "rm", "-q", "tasks/0005-an-inbox-idea.json")
+	self := &tasks.Task{
+		Schema: 1, ID: 5, Title: "Inbox self dependency", Kind: tasks.KindTask, State: tasks.StateInbox,
+		Project: "glyph", DependsOn: []int{5}, Created: "2026-12-20", Updated: "2026-12-20",
+	}
+	writeStoreFile(t, f3.dir, "tasks/0005-self.json", taskJSON(t, self))
+	git(t, f3.dir, "add", "tasks/0005-self.json")
+	git(t, f3.dir, "commit", "-q", "-m", "seed: self dep")
+	obj = f3.fail(tasks.CodeInvalidTask, "ready", "5", "--area", "glyph/input", "--agent", "deepseek", "--accept", "ok")
+	if !strings.Contains(obj["error"].(string), "cannot depend on itself") {
+		t.Fatalf("error = %v", obj["error"])
+	}
+	if f3.stateOf(5) != "inbox" {
+		t.Fatalf("state after refused ready = %s", f3.stateOf(5))
+	}
+}
+
+func TestBlockReasonRequiredWithReasonFirst(t *testing.T) {
+	f := newFixture(t)
+	f.usage("block", "--agent", "muse", "1")
+	f.usage("block", "--agent", "muse", "   ", "1")
+	f.usage("block", "onlyid")
+	f.usage("block", "two", "words")
+}
+
+// writeTask writes a ready task document with the given id, path and
+// dependency list, updating the fixture file for id if it exists.
+func (f *fixture) writeTask(id int, rel string, depends []int) {
+	f.t.Helper()
+	task := &tasks.Task{
+		Schema: 1, ID: id, Title: "Task " + itoa(id), Kind: tasks.KindTask, State: tasks.StateReady,
+		Project: "glyph", Area: "glyph/text", Agent: "muse", Priority: "P1", Size: "M",
+		DependsOn: depends, Created: "2026-12-20", Updated: "2026-12-20", Acceptance: []string{"ok"},
+	}
+	writeStoreFile(f.t, f.dir, rel, taskJSON(f.t, task))
+}
+
+func TestAddRejectsIDOverflowCLI(t *testing.T) {
+	f := newFixture(t)
+	writeStoreFile(t, f.dir, "tasks/9999-big.json", taskJSON(t, &tasks.Task{
+		Schema: 1, ID: 9999, Title: "Big", Kind: tasks.KindTask, State: tasks.StateInbox,
+		Project: "glyph", Created: "2026-12-20", Updated: "2026-12-20",
+	}))
+	git(t, f.dir, "add", "tasks/9999-big.json")
+	git(t, f.dir, "commit", "-q", "-m", "seed: max id")
+	before := f.commitCount()
+	obj := f.fail(tasks.CodeInvalidTask, "add", "One too many", "--project", "glyph")
+	if !strings.Contains(obj["error"].(string), "9999") {
+		t.Fatalf("error = %v", obj["error"])
+	}
+	if f.commitCount() != before {
+		t.Fatal("refused add must not commit")
+	}
+	if st := git(t, f.dir, "status", "--porcelain"); st != "" {
+		t.Fatalf("store dirty after refused add: %q", st)
+	}
+	// The store is still readable.
+	if got := len(f.ok("list")["tasks"].([]any)); got != 6 {
+		t.Fatalf("list count after refused add = %d, want 6", got)
+	}
+}
+
+func TestReadyTrimsAndValidatesStrings(t *testing.T) {
+	f := newFixture(t)
+	before := f.commitCount()
+	// Blank agent/area/acceptance are usage errors, not ready tasks.
+	f.usage("ready", "5", "--agent", "  ")
+	f.usage("ready", "5", "--accept", "   ")
+	f.usage("ready", "5", "--area", "  ", "--agent", "deepseek", "--accept", "ok")
+	f.usage("ready", "5", "--priority", "  ")
+	f.usage("ready", "5", "--size", "  ")
+	if f.commitCount() != before {
+		t.Fatal("usage errors must not commit")
+	}
+	// Padded values are trimmed and padded duplicate acceptance items deduped.
+	obj := f.ok("ready", "5", "--area", "  glyph/input  ", "--agent", "  deepseek ", "--priority", " P2 ", "--size", " S ",
+		"--accept", "  first item  ", "--accept", "first item", "--accept", " second ", "--accept", "  first item")
+	task := obj["task"].(map[string]any)
+	if task["area"] != "glyph/input" || task["agent"] != "deepseek" || task["priority"] != "P2" || task["size"] != "S" {
+		t.Fatalf("promoted fields = %v", task)
+	}
+	acc := task["acceptance"].([]any)
+	if len(acc) != 2 || acc[0] != "first item" || acc[1] != "second" {
+		t.Fatalf("acceptance = %v", acc)
+	}
+	// A blank flag value that would only trim to empty on a field that is
+	// already set is still refused (routing agent must never be whitespace).
+	f2 := newFixture(t)
+	f2.usage("ready", "5", "--area", "glyph/input", "--agent", "  ", "--accept", "ok")
+	// next must not treat a whitespace agent as routed: nothing from task 5.
+	if f2.stateOf(5) != "inbox" {
+		t.Fatalf("state = %s", f2.stateOf(5))
+	}
+}
+
+func TestAddTrimsRequiredStrings(t *testing.T) {
+	f := newFixture(t)
+	before := f.commitCount()
+	f.usage("add", "Title", "--project", "  ")
+	f.usage("add", "Title", "--project", "glyph", "--area", "  ")
+	f.usage("add", "Title", "--project", "glyph", "--agent", "  ")
+	f.usage("add", "Title", "--project", "glyph", "--priority", "  ")
+	f.usage("add", "Title", "--project", "glyph", "--size", "  ")
+	f.usage("add", "Title", "--project", "glyph", "--accept", "  ")
+	f.usage("add", "Title", "--project", "glyph", "--tag", "  ")
+	f.usage("add", "Title", "--project", "glyph", "--context", "  ")
+	if f.commitCount() != before {
+		t.Fatal("usage errors must not commit")
+	}
+	obj := f.ok("add", "  Padded   title  ", "--project", " glyph ", "--area", " glyph/input ", "--agent", " deepseek ",
+		"--priority", " P1 ", "--size", " M ", "--accept", "  green tests ", "--accept", "green tests", "--tag", " input ")
+	task := obj["task"].(map[string]any)
+	if task["title"] != "Padded title" || task["project"] != "glyph" || task["area"] != "glyph/input" || task["agent"] != "deepseek" || task["priority"] != "P1" || task["size"] != "M" {
+		t.Fatalf("stored task = %v", task)
+	}
+	acc := task["acceptance"].([]any)
+	if len(acc) != 1 || acc[0] != "green tests" {
+		t.Fatalf("acceptance = %v", acc)
+	}
+	if tags := task["tags"].([]any); len(tags) != 1 || tags[0] != "input" {
+		t.Fatalf("tags = %v", tags)
+	}
+}
+
 func TestAddWithoutRoutingFileWorks(t *testing.T) {
 	f := newFixture(t)
 	if err := os.Remove(filepath.Join(f.dir, "routing.json")); err != nil {
@@ -733,6 +893,16 @@ func TestBlockAndUnblockCommands(t *testing.T) {
 	obj := f.ok("block", "2", "--agent", "deepseek", "needs design")
 	if obj["task"].(map[string]any)["claimedBy"] != nil {
 		t.Fatalf("blocked ready task has owner: %v", obj["task"])
+	}
+	// The id may also come after the reason words: both orders are accepted.
+	f.ok("unblock", "1", "--agent", "muse")
+	obj = f.ok("block", "--agent", "muse", "waiting on", "upstream parser", "1")
+	if obj["task"].(map[string]any)["state"] != "blocked" {
+		t.Fatalf("reason-first block = %v", obj["task"])
+	}
+	subject, body = f.log1()
+	if subject != "task 1: block by muse: waiting on upstream parser" || !strings.Contains(body, "Reason: waiting on upstream parser") {
+		t.Fatalf("reason-first block commit: %q\n%s", subject, body)
 	}
 }
 

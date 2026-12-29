@@ -98,8 +98,8 @@ func priorityRank(p string) int {
 
 // nextFlags are the flags of the next command.
 var nextFlags = []flagDef{
-	{name: "project", kind: flagString, value: "P"},
-	{name: "agent", kind: flagString, value: "A"},
+	{name: "project", kind: flagString},
+	{name: "agent", kind: flagString},
 }
 
 func (s *Service) cmdNext(args []string, g globals) (output, error) {
@@ -393,9 +393,10 @@ func shortSHA(s string) string {
 
 // syncFlags are the flags of the sync command.
 var syncFlags = []flagDef{
-	{name: "sync-every", kind: flagInt, value: "N"},
+	{name: "sync-every", kind: flagInt},
 	{name: "force", kind: flagBool},
 	{name: "dry-run", kind: flagBool},
+	{name: "agent", kind: flagString},
 }
 
 func (s *Service) cmdSync(args []string, g globals) (output, error) {
@@ -405,6 +406,9 @@ func (s *Service) cmdSync(args []string, g globals) (output, error) {
 	}
 	if len(pos) > 0 {
 		return output{}, usagef("sync takes no positional arguments, got %q", pos[0])
+	}
+	if p.has("agent") && strings.TrimSpace(p.str("agent")) == "" {
+		return output{}, usagef("--agent must not be blank")
 	}
 	st, policy, err := s.openStoreWithPolicy(g)
 	if err != nil {
@@ -419,7 +423,7 @@ func (s *Service) cmdSync(args []string, g globals) (output, error) {
 		}
 		every = n
 	}
-	res, err := st.Sync(store.SyncOptions{Every: every, Force: p.boolean("force"), DryRun: p.boolean("dry-run")})
+	res, err := st.Sync(store.SyncOptions{Every: every, Force: p.boolean("force"), DryRun: p.boolean("dry-run"), Agent: strings.TrimSpace(p.str("agent"))})
 	if err != nil {
 		return output{}, err
 	}

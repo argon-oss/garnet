@@ -11,15 +11,15 @@ import (
 
 // addFlags are the flags of the add command.
 var addFlags = []flagDef{
-	{name: "project", kind: flagString, value: "P"},
-	{name: "area", kind: flagString, value: "A"},
-	{name: "agent", kind: flagString, value: "A"},
-	{name: "priority", kind: flagString, value: "P"},
-	{name: "size", kind: flagString, value: "S"},
-	{name: "tag", kind: flagStringSlice, repeat: true},
-	{name: "depends", kind: flagString, value: "IDS"},
-	{name: "context", kind: flagStringSlice, repeat: true},
-	{name: "accept", kind: flagStringSlice, repeat: true},
+	{name: "project", kind: flagString},
+	{name: "area", kind: flagString},
+	{name: "agent", kind: flagString},
+	{name: "priority", kind: flagString},
+	{name: "size", kind: flagString},
+	{name: "tag", kind: flagStringSlice},
+	{name: "depends", kind: flagString},
+	{name: "context", kind: flagStringSlice},
+	{name: "accept", kind: flagStringSlice},
 }
 
 func (s *Service) cmdAdd(args []string, g globals) (output, error) {
@@ -30,9 +30,33 @@ func (s *Service) cmdAdd(args []string, g globals) (output, error) {
 	if len(pos) == 0 {
 		return output{}, usagef("add requires a title")
 	}
-	title := strings.Join(pos, " ")
-	if strings.TrimSpace(title) == "" {
+	for i, word := range pos {
+		pos[i] = strings.TrimSpace(word)
+	}
+	title := strings.Join(strings.Fields(strings.Join(pos, " ")), " ")
+	if title == "" {
 		return output{}, usagef("add requires a non-empty title")
+	}
+	if p.has("priority") && !validPriority(strings.TrimSpace(p.str("priority"))) {
+		return output{}, usagef("invalid priority %q (want P0..P3)", strings.TrimSpace(p.str("priority")))
+	}
+	if p.has("size") && !validSize(strings.TrimSpace(p.str("size"))) {
+		return output{}, usagef("invalid size %q (want S, M or L)", strings.TrimSpace(p.str("size")))
+	}
+	if p.has("tag") && len(parseCSV(strings.Join(p.all("tag"), ","))) == 0 {
+		return output{}, usagef("--tag must not be blank")
+	}
+	if p.has("context") && len(nonBlank(p.all("context"))) == 0 {
+		return output{}, usagef("--context must not be blank")
+	}
+	for _, name := range []string{"project", "area", "agent", "priority", "size"} {
+		if p.has(name) && strings.TrimSpace(p.str(name)) == "" {
+			return output{}, usagef("--%s must not be blank", name)
+		}
+	}
+	acceptance, err := acceptanceItems(p.all("accept"))
+	if err != nil {
+		return output{}, err
 	}
 	st, policy, err := s.openStoreWithPolicy(g)
 	if err != nil {
@@ -51,9 +75,9 @@ func (s *Service) cmdAdd(args []string, g globals) (output, error) {
 		tags = append(tags, parseCSV(v)...)
 	}
 	in := NewTaskInput{
-		Title: title, Project: p.str("project"), Area: p.str("area"), Agent: p.str("agent"),
-		Priority: p.str("priority"), Size: p.str("size"), Tags: tags, DependsOn: depends,
-		Context: p.all("context"), Acceptance: p.all("accept"), Now: s.now(),
+		Title: title, Project: strings.TrimSpace(p.str("project")), Area: strings.TrimSpace(p.str("area")), Agent: strings.TrimSpace(p.str("agent")),
+		Priority: strings.TrimSpace(p.str("priority")), Size: strings.TrimSpace(p.str("size")), Tags: tags, DependsOn: depends,
+		Context: p.all("context"), Acceptance: acceptance, Now: s.now(),
 	}
 	task, err := BuildNewTask(in, policy)
 	if err != nil {
@@ -72,9 +96,9 @@ func (s *Service) cmdAdd(args []string, g globals) (output, error) {
 
 func (s *Service) cmdList(args []string, g globals) (output, error) {
 	names := []flagDef{
-		{name: "state", kind: flagString, value: "S"},
-		{name: "project", kind: flagString, value: "P"},
-		{name: "agent", kind: flagString, value: "A"},
+		{name: "state", kind: flagString},
+		{name: "project", kind: flagString},
+		{name: "agent", kind: flagString},
 	}
 	pos, p, err := parseArgs(args, names)
 	if err != nil {
@@ -208,7 +232,7 @@ func formatIDs(ids []int) string {
 
 // claimFlags are the flags of the claim command.
 var claimFlags = []flagDef{
-	{name: "agent", kind: flagString, value: "A"},
+	{name: "agent", kind: flagString},
 	leaseFlagDef,
 	{name: "force", kind: flagBool},
 }
@@ -293,7 +317,7 @@ func ruleName(res routing.Resolution) string {
 
 // renewFlags are the flags of the renew command.
 var renewFlags = []flagDef{
-	{name: "agent", kind: flagString, value: "A"},
+	{name: "agent", kind: flagString},
 	leaseFlagDef,
 }
 
@@ -342,7 +366,7 @@ func (s *Service) cmdRenew(args []string, g globals) (output, error) {
 
 // releaseFlags are the flags of the release command.
 var releaseFlags = []flagDef{
-	{name: "agent", kind: flagString, value: "A"},
+	{name: "agent", kind: flagString},
 	{name: "force", kind: flagBool},
 }
 
@@ -395,7 +419,7 @@ func ownerLabel(t *tasks.Task) string {
 
 // reclaimFlags are the flags of the reclaim command.
 var reclaimFlags = []flagDef{
-	{name: "agent", kind: flagString, value: "A"},
+	{name: "agent", kind: flagString},
 }
 
 func (s *Service) cmdReclaim(args []string, g globals) (output, error) {
@@ -439,7 +463,7 @@ func (s *Service) cmdReclaim(args []string, g globals) (output, error) {
 
 // blockFlags are the flags of the block command.
 var blockFlags = []flagDef{
-	{name: "agent", kind: flagString, value: "A"},
+	{name: "agent", kind: flagString},
 	{name: "force", kind: flagBool},
 }
 
@@ -483,24 +507,31 @@ func (s *Service) cmdBlock(args []string, g globals) (output, error) {
 	}, nil
 }
 
-// positionalIDAndReason parses "<id> <reason...>", accepting either order of
-// the id and the reason words.
+// positionalIDAndReason parses "<id> <reason...>" or "<reason...> <id>":
+// the id is the first token when it parses as one, otherwise the last token
+// must be the id and every preceding token is the reason.
 func positionalIDAndReason(pos []string, cmd string) (int, string, error) {
 	if len(pos) == 0 {
 		return 0, "", usagef("%s requires a task id and a reason", cmd)
 	}
-	id, err := parseID(pos[0])
-	if err != nil {
-		return 0, "", err
+	if id, err := parseID(pos[0]); err == nil {
+		if len(pos) < 2 {
+			return 0, "", usagef("%s requires a non-empty reason", cmd)
+		}
+		return id, strings.Join(pos[1:], " "), nil
 	}
 	if len(pos) < 2 {
-		return 0, "", usagef("%s requires a non-empty reason", cmd)
+		return 0, "", usagef("%s requires a task id and a reason", cmd)
 	}
-	return id, strings.Join(pos[1:], " "), nil
+	id, err := parseID(pos[len(pos)-1])
+	if err != nil {
+		return 0, "", usagef("%s requires a task id as the first or last argument", cmd)
+	}
+	return id, strings.Join(pos[:len(pos)-1], " "), nil
 }
 
 func (s *Service) cmdUnblock(args []string, g globals) (output, error) {
-	pos, p, err := parseArgs(args, []flagDef{{name: "agent", kind: flagString, value: "A"}})
+	pos, p, err := parseArgs(args, []flagDef{{name: "agent", kind: flagString}})
 	if err != nil {
 		return output{}, err
 	}
@@ -540,11 +571,11 @@ func (s *Service) cmdUnblock(args []string, g globals) (output, error) {
 
 // readyFlags are the flags of the triage command.
 var readyFlags = []flagDef{
-	{name: "agent", kind: flagString, value: "A"},
-	{name: "area", kind: flagString, value: "A"},
-	{name: "priority", kind: flagString, value: "P"},
-	{name: "size", kind: flagString, value: "S"},
-	{name: "accept", kind: flagStringSlice, repeat: true},
+	{name: "agent", kind: flagString},
+	{name: "area", kind: flagString},
+	{name: "priority", kind: flagString},
+	{name: "size", kind: flagString},
+	{name: "accept", kind: flagStringSlice},
 }
 
 func (s *Service) cmdReady(args []string, g globals) (output, error) {
@@ -559,15 +590,30 @@ func (s *Service) cmdReady(args []string, g globals) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	if v := p.str("priority"); v != "" && !validPriority(v) {
-		return output{}, usagef("invalid priority %q (want P0..P3)", v)
+	agentFlag := strings.TrimSpace(p.str("agent"))
+	if p.has("agent") && agentFlag == "" {
+		return output{}, usagef("--agent must not be blank")
 	}
-	if v := p.str("size"); v != "" && !validSize(v) {
-		return output{}, usagef("invalid size %q (want S, M or L)", v)
+	for _, name := range []string{"area", "priority", "size"} {
+		if p.has(name) && strings.TrimSpace(p.str(name)) == "" {
+			return output{}, usagef("--%s must not be blank", name)
+		}
 	}
-	agent := strings.TrimSpace(p.str("agent"))
+	priority := strings.TrimSpace(p.str("priority"))
+	if priority != "" && !validPriority(priority) {
+		return output{}, usagef("invalid priority %q (want P0..P3)", priority)
+	}
+	size := strings.TrimSpace(p.str("size"))
+	if size != "" && !validSize(size) {
+		return output{}, usagef("invalid size %q (want S, M or L)", size)
+	}
+	agent := agentFlag
 	if agent == "" {
 		agent = tasks.HumanActor
+	}
+	acceptance, err := acceptanceItems(p.all("accept"))
+	if err != nil {
+		return output{}, err
 	}
 	st, err := s.openStore(g)
 	if err != nil {
@@ -578,7 +624,10 @@ func (s *Service) cmdReady(args []string, g globals) (output, error) {
 		Agent:       agent,
 		SubjectFunc: func(_, n *tasks.Task) string { return fmt.Sprintf("ready by %s", agent) },
 	}, func(t *tasks.Task) (*tasks.Task, bool, error) {
-		n, err := tasks.Promote(t, p.str("agent"), p.str("area"), p.str("priority"), p.str("size"), p.all("accept"), now)
+		if err := st.CheckDependencies(id, t.DependsOn); err != nil {
+			return nil, false, err
+		}
+		n, err := tasks.Promote(t, agentFlag, strings.TrimSpace(p.str("area")), priority, size, acceptance, now)
 		return n, true, err
 	})
 	if err != nil {
@@ -592,9 +641,9 @@ func (s *Service) cmdReady(args []string, g globals) (output, error) {
 
 // reviewFlags are the flags of the review command.
 var reviewFlags = []flagDef{
-	{name: "agent", kind: flagString, value: "A"},
-	{name: "branch", kind: flagString, value: "B"},
-	{name: "worktree", kind: flagString, value: "W"},
+	{name: "agent", kind: flagString},
+	{name: "branch", kind: flagString},
+	{name: "worktree", kind: flagString},
 }
 
 func (s *Service) cmdReview(args []string, g globals) (output, error) {
@@ -636,7 +685,7 @@ func (s *Service) cmdReview(args []string, g globals) (output, error) {
 }
 
 func (s *Service) cmdDone(args []string, g globals) (output, error) {
-	pos, p, err := parseArgs(args, []flagDef{{name: "agent", kind: flagString, value: "A"}})
+	pos, p, err := parseArgs(args, []flagDef{{name: "agent", kind: flagString}})
 	if err != nil {
 		return output{}, err
 	}
@@ -674,8 +723,8 @@ func (s *Service) cmdDone(args []string, g globals) (output, error) {
 
 // cancelFlags are the flags of the cancel command.
 var cancelFlags = []flagDef{
-	{name: "reason", kind: flagString, value: "R"},
-	{name: "agent", kind: flagString, value: "A"},
+	{name: "reason", kind: flagString},
+	{name: "agent", kind: flagString},
 }
 
 func (s *Service) cmdCancel(args []string, g globals) (output, error) {

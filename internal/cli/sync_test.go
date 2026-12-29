@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -277,6 +278,139 @@ func TestLogCommand(t *testing.T) {
 	}
 	f.usage("log", "1", "2")
 	f.usage("log", "abc")
+}
+
+func TestSyncRespectsStoreLock(t *testing.T) {
+	f := newFixture(t)
+	bare := f.withOrigin()
+	f.commitEmpty("task 6: local")
+	bareBefore := git(t, bare, "rev-parse", "main")
+
+	// A fresh lock held by another process refuses a real sync without
+	// touching origin or the lock.
+	lockContent := "pid=4242\nagent=deepseek\ntime=2026-12-28T09:59:00Z\n"
+	writeStoreFile(t, f.dir, ".git/garnet.lock", lockContent)
+	obj := f.fail(tasks.CodeStoreLocked, "sync", "--force")
+	if !strings.Contains(obj["error"].(string), "deepseek") || !strings.Contains(obj["error"].(string), "pid 4242") {
+		t.Fatalf("lock error = %v", obj["error"])
+	}
+	if got := git(t, bare, "rev-parse", "main"); got != bareBefore {
+		t.Fatalf("origin changed under a held lock: %s -> %s", bareBefore, got)
+	}
+	if got := git(t, f.dir, "log", "-1", "--format=%s"); got != "task 6: local" {
+		t.Fatalf("local HEAD changed under a held lock: %q", got)
+	}
+	raw, err := os.ReadFile(filepath.Join(f.dir, ".git/garnet.lock"))
+	if err != nil || string(raw) != lockContent {
+		t.Fatalf("lock was modified: %q, %v", raw, err)
+	}
+	// Dry-run is read-only and proceeds despite the lock.
+	obj = f.ok("sync", "--dry-run", "--force")
+	if obj["pushed"] != false || obj["ahead"].(float64) != 1 || obj["behind"].(float64) != 0 {
+		t.Fatalf("dry-run under lock = %v", obj)
+	}
+	if got := git(t, bare, "rev-parse", "main"); got != bareBefore {
+		t.Fatal("dry-run pushed under lock")
+	}
+
+	// A stale lock is also a store_locked refusal until doctor --fix-lock.
+	f.now = clock.Add(11 * time.Minute)
+	obj = f.fail(tasks.CodeStoreLocked, "sync")
+	if !strings.Contains(obj["error"].(string), "doctor --fix-lock") {
+		t.Fatalf("stale lock error = %v", obj["error"])
+	}
+	if got := git(t, bare, "rev-parse", "main"); got != bareBefore {
+		t.Fatal("stale lock did not stop sync")
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, ".git/garnet.lock")); err != nil {
+		t.Fatalf("sync removed the lock: %v", err)
+	}
+	f.ok("doctor", "--fix-lock")
+	// With the lock gone, sync proceeds and leaves no lock behind.
+	f.now = clock
+	obj = f.ok("sync", "--force")
+	if obj["pushed"] != true {
+		t.Fatalf("sync after fix-lock = %v", obj)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, ".git/garnet.lock")); !os.IsNotExist(err) {
+		t.Fatalf("sync leaked the lock: %v", err)
+	}
+	// A failing sync (conflict) also releases the lock.
+	f.commitEmpty("task 7: local two")
+	writeStoreFile(t, f.dir, "tasks/0006-remote.json", taskJSON(t, &tasks.Task{
+		Schema: 1, ID: 6, Title: "Remote", Kind: tasks.KindTask, State: tasks.StateReady,
+		Project: "glyph", Area: "glyph/text", Agent: "muse", Created: "2026-12-28", Updated: "2026-12-28", Acceptance: []string{"ok"},
+	}))
+	git(t, f.dir, "add", "tasks/0006-remote.json")
+	git(t, f.dir, "commit", "-q", "-m", "task 6: remote")
+	git(t, f.dir, "push", "-q", "origin", "main")
+	other := filepath.Join(t.TempDir(), "other")
+	git(t, "", "clone", "-q", bare, other)
+	otherSvc := &fixture{t: t, dir: other, now: clock}
+	otherSvc.svc = otherSvc.newService()
+	otherSvc.ok("block", "4", "--agent", "muse", "remote block")
+	git(t, other, "push", "-q", "origin", "main")
+	f.ok("cancel", "4", "--reason", "local cancel")
+	f.fail(tasks.CodeSyncConflict, "sync", "--force")
+	if _, err := os.Stat(filepath.Join(f.dir, ".git/garnet.lock")); !os.IsNotExist(err) {
+		t.Fatalf("failed sync leaked the lock: %v", err)
+	}
+}
+
+func TestHelpMatchesCommandFlags(t *testing.T) {
+	// Every flag in every command's FlagSet must be documented in its help
+	// text, and every "--flag" mentioned in help must exist in the FlagSet.
+	flagSets := map[string][]flagDef{
+		"add": addFlags, "list": {{name: "state"}, {name: "project"}, {name: "agent"}},
+		"show": nil, "next": nextFlags, "claim": claimFlags, "renew": renewFlags,
+		"release": releaseFlags, "reclaim": reclaimFlags, "block": blockFlags,
+		"unblock": {{name: "agent"}}, "review": reviewFlags, "done": {{name: "agent"}},
+		"cancel": cancelFlags, "ready": readyFlags, "log": logFlags, "doctor": doctorFlags,
+		"sync": syncFlags,
+	}
+	re := regexp.MustCompile(`--[a-z][a-z-]*`)
+	for cmd, defs := range flagSets {
+		text, ok := commandHelp[cmd]
+		if !ok {
+			t.Fatalf("command %s has no help text", cmd)
+		}
+		// Global flags accepted by every command.
+		known := map[string]bool{"--store": true, "--json": true}
+		for _, d := range defs {
+			known["--"+d.name] = true
+			if !strings.Contains(text, "--"+d.name) {
+				t.Errorf("help for %s does not document --%s", cmd, d.name)
+			}
+		}
+		// Check the usage line and the flag documentation lines; prose may
+		// mention git flags such as --rebase.
+		for _, line := range strings.Split(text, "\n") {
+			if !strings.HasPrefix(line, "usage:") && !strings.HasPrefix(line, "  --") {
+				continue
+			}
+			for _, m := range re.FindAllString(line, -1) {
+				if !known[m] {
+					t.Errorf("help for %s mentions %s, which is not a flag: %q", cmd, m, line)
+				}
+			}
+		}
+	}
+	// Every dispatchable implemented command has help text; the reserved
+	// gate/worktree stubs use their summary.
+	f := newFixture(t)
+	for _, c := range f.svc.commands() {
+		if c.name == "version" || c.name == "help" || c.name == "gate" || c.name == "worktree" {
+			continue
+		}
+		if _, ok := commandHelp[c.name]; !ok {
+			t.Errorf("command %s has no help text", c.name)
+		}
+	}
+	// --explain was removed from next help because next has no such flag.
+	if strings.Contains(commandHelp["next"], "--explain") {
+		t.Error("next help still documents --explain")
+	}
+	f.usage("next", "--explain")
 }
 
 func TestHelpAndVersion(t *testing.T) {

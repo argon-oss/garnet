@@ -302,6 +302,60 @@ func TestSyncAncestorCheckRejectsDivergedOriginWithoutForcePush(t *testing.T) {
 	}
 }
 
+func TestSyncTakesAndReleasesLock(t *testing.T) {
+	_, clone := makeBareOrigin(t)
+	s := openRepo(t, clone)
+	addCommit(t, clone, "c1")
+	// Another process holds the lock: real sync must refuse and push nothing.
+	lock := Lock{PID: 4242, Agent: "muse", Time: t0.Add(-time.Minute)}
+	writeFile(t, s.LockPath(), lock.String())
+	before, _ := s.Head()
+	originBefore, err := s.runGit("rev-parse", "refs/remotes/origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Sync(SyncOptions{Every: 1, Force: true, Agent: "deepseek"})
+	if tasks.CodeOf(err) != tasks.CodeStoreLocked || !strings.Contains(err.Error(), "muse") {
+		t.Fatalf("locked sync: %v (%s)", err, tasks.CodeOf(err))
+	}
+	after, _ := s.Head()
+	originAfter, _ := s.runGit("rev-parse", "refs/remotes/origin/main")
+	if before != after || originBefore != originAfter {
+		t.Fatalf("sync mutated refs under lock: head %s->%s origin %s->%s", before, after, originBefore, originAfter)
+	}
+	if l, err := s.ReadLock(); err != nil || l.PID != 4242 {
+		t.Fatalf("lock changed under refused sync: %+v %v", l, err)
+	}
+	// Dry-run does not take or check the lock.
+	if _, err := s.Sync(SyncOptions{Every: 5, DryRun: true}); err != nil {
+		t.Fatalf("dry-run under lock: %v", err)
+	}
+	if err := os.Remove(s.LockPath()); err != nil {
+		t.Fatal(err)
+	}
+	// During a real sync the lock is held (BeforePush observes it as an
+	// outside reader would) and it is released afterwards.
+	var holder Lock
+	s.BeforePush = func() error {
+		l, err := s.ReadLock()
+		if err != nil {
+			return err
+		}
+		holder = l
+		return nil
+	}
+	if _, err := s.Sync(SyncOptions{Every: 1, Force: true, Agent: "deepseek"}); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	s.BeforePush = nil
+	if holder.Agent != "deepseek" || holder.PID != os.Getpid() {
+		t.Fatalf("lock during sync = %+v", holder)
+	}
+	if _, err := s.ReadLock(); !os.IsNotExist(err) {
+		t.Fatalf("lock leaked after sync: %v", err)
+	}
+}
+
 func TestSyncWithoutOrigin(t *testing.T) {
 	dir := newRepo(t)
 	s := openRepo(t, dir)
