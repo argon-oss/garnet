@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commands — garnet | Argon OSS</title>
+<meta name="description" content="Reference for every implemented garnet command: syntax, effects, commit trailers, JSON fields, state-machine transitions, error codes, store resolution and lease defaults.">
+<link rel="icon" type="image/png" href="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v2/avatar/avatar-dark.png">
+<link rel="stylesheet" href="./site.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Commands — garnet | Argon OSS">
+<meta property="og:description" content="Command syntax, commit trailers, JSON envelopes, state transitions and stable error codes for the garnet MVP CLI.">
+<meta property="og:image" content="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v2/avatar/avatar-dark.png">
+<meta property="og:url" content="https://argon-oss.github.io/garnet/commands.html">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <nav class="nav" aria-label="Main navigation">
+      <a class="brand" href="./index.html">
+        <img src="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v2/avatar/avatar-dark.png" alt="Argon OSS" width="34" height="34">
+        <span><span class="brand-name">argon-oss</span> <span class="brand-sub">/ garnet</span></span>
+      </a>
+      <ul class="nav-links">
+        <li><a href="./index.html#features">Features</a></li>
+        <li><a href="./commands.html" aria-current="page">Commands</a></li>
+        <li><a href="./architecture.html">Architecture</a></li>
+        <li><a href="./roadmap.html">Status</a></li>
+        <li><a href="https://github.com/argon-oss/garnet">GitHub</a></li>
+      </ul>
+      <a class="btn btn-primary btn-sm" href="https://github.com/argon-oss/garnet#readme">Read the docs</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="page-head">
+    <div class="wrap">
+      <p class="eyebrow">Command reference</p>
+      <h1>Every implemented command</h1>
+      <p class="lead">All 19 implemented commands from the <a href="https://github.com/argon-oss/garnet#usage">README Usage</a> section. <code>gate</code> and <code>worktree</code> are reserved and return a usage error; there is no MCP adapter.</p>
+    </div>
+  </section>
+
+  <section class="section" id="reference">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Syntax &amp; effects</p>
+        <h2>The CLI surface</h2>
+        <p>Every mutating command commits exactly one task file with <code>Task:</code>, <code>Agent:</code>, <code>State:</code> and optional <code>Reason:</code> trailers. The subject prefix is <code>task N:</code>. <code>--store</code> and <code>--json</code> are accepted before or after the subcommand.</p>
+      </div>
+      <div class="table-scroll">
+        <table class="cmd-table">
+          <thead><tr><th>Command</th><th>Syntax</th><th>Effect</th><th>Commit / JSON / refusals</th></tr></thead>
+          <tbody>
+            <tr><td><code>add</code></td><td><code>add "title" [--project P] [--area A] [--agent A] [--priority P] [--size S] [--tag T] [--depends IDS] [--context TEXT] [--accept ITEM]</code></td><td>Creates <code>tasks/NNNN-slug.json</code> in state <code>inbox</code>; id = max id + 1, dependencies must exist. <code>--project</code> falls back to <code>routing.json</code> <code>defaults.default_project</code>.</td><td>Commit <code>task N: add "&lt;title&gt;"</code> · JSON <code>task</code>, <code>path</code> · <code>usage</code>, <code>not_found</code>, <code>invalid_task</code></td></tr>
+            <tr><td><code>list</code></td><td><code>list [--state S] [--project P] [--agent A]</code></td><td>Read-only table of tasks in id order; <code>--agent</code> matches either recommended agent or current claim owner. Invalid files are reported, never hidden.</td><td>No commit · JSON <code>tasks</code> (full documents), <code>count</code> · <code>invalid_task</code></td></tr>
+            <tr><td><code>show</code></td><td><code>show &lt;id&gt;</code></td><td>Read-only full view of one task: fields, claim/lease, context, acceptance and artifacts.</td><td>No commit · JSON <code>task</code> · <code>not_found</code>, <code>invalid_task</code></td></tr>
+            <tr><td><code>next</code></td><td><code>next [--project P] [--agent A]</code></td><td>Read-only selection of the first <code>ready</code> task ordered by priority (P0 first), created date, then id. Skips unmet <code>dependsOn</code> and unrouted tasks (no rule and no explicit agent); skips are listed in JSON and unrouted ones warn on stderr.</td><td>No commit · JSON <code>task</code>, <code>routing</code>, <code>priority</code>, <code>unrouted</code>, <code>depsUnmet</code> · <code>invalid_routing</code></td></tr>
+            <tr><td><code>claim</code></td><td><code>claim &lt;id&gt; --agent A [--lease DUR] [--force]</code></td><td>Atomic <code>ready → claimed</code>: sets <code>claimedBy</code>, <code>claimedAt</code>, <code>leaseUntil</code>. Warns on stderr when A differs from the routed agent (<code>--force</code> silences it). Same-agent re-claim with an unexpired lease is idempotent: no commit, <code>alreadyClaimed: true</code>.</td><td>Commit <code>task N: claim by A (lease &lt;UTC&gt;)</code> · JSON <code>task</code>, <code>alreadyClaimed</code>, <code>leaseUntil</code> · <code>wrong_state</code>, <code>lease_held</code>, <code>depends_unmet</code>, <code>store_locked</code>, <code>store_dirty</code></td></tr>
+            <tr><td><code>renew</code></td><td><code>renew &lt;id&gt; --agent A [--lease DUR]</code></td><td>Owner only; extends <code>leaseUntil</code> from now on a live lease.</td><td>Commit <code>task N: renew by A (lease &lt;UTC&gt;)</code> · JSON <code>task</code>, <code>leaseUntil</code> · <code>wrong_state</code>, <code>not_owner</code>, <code>lease_held</code></td></tr>
+            <tr><td><code>release</code></td><td><code>release &lt;id&gt; --agent A [--force]</code></td><td>Owner only, or <code>--agent human --force</code>: <code>claimed → ready</code>, clears claim fields.</td><td>Commit <code>task N: release by A (was claimed by X)</code> · JSON <code>task</code> · <code>wrong_state</code>, <code>not_owner</code></td></tr>
+            <tr><td><code>reclaim</code></td><td><code>reclaim &lt;id&gt; [--agent A]</code></td><td>Any agent (default <code>human</code>) returns an expired <code>claimed</code> task to <code>ready</code>; clears the claim and names the previous owner. Blocked tasks are not reclaimable.</td><td>Commit <code>task N: reclaim by A (previous X)</code> · JSON <code>task</code>, <code>previous</code> · <code>wrong_state</code>, <code>lease_active</code></td></tr>
+            <tr><td><code>block</code></td><td><code>block &lt;id&gt; --agent A [--force] "reason"</code></td><td><code>claimed</code> (owner, or <code>human --force</code>) or <code>ready</code> (any agent) → <code>blocked</code>. Non-empty reason required; lease cleared, claimed owner kept.</td><td>Commit <code>task N: block by A: &lt;reason&gt;</code> + <code>Reason:</code> trailer · JSON <code>task</code>, <code>reason</code> · <code>usage</code>, <code>not_owner</code>, <code>wrong_state</code></td></tr>
+            <tr><td><code>unblock</code></td><td><code>unblock &lt;id&gt; --agent A</code></td><td><code>blocked → ready</code>; clears the claim, previous owner stays in the audit history.</td><td>Commit <code>task N: unblock by A (was owned by X)</code> · JSON <code>task</code> · <code>wrong_state</code></td></tr>
+            <tr><td><code>review</code></td><td><code>review &lt;id&gt; --agent A [--branch B] [--worktree W]</code></td><td>Owner only: <code>claimed → review</code>; keeps <code>claimedBy</code>, clears <code>leaseUntil</code>, writes branch/worktree to <code>artifacts</code> when supplied.</td><td>Commit <code>task N: review by A</code> · JSON <code>task</code> · <code>wrong_state</code>, <code>not_owner</code></td></tr>
+            <tr><td><code>done</code></td><td><code>done &lt;id&gt; --agent A</code></td><td><code>review → done</code>; sets <code>doneAt</code> to today and clears the lease. Any agent may record completion; the reviewer goes into the <code>Agent:</code> trailer.</td><td>Commit <code>task N: done by A</code> · JSON <code>task</code> · <code>wrong_state</code></td></tr>
+            <tr><td><code>cancel</code></td><td><code>cancel &lt;id&gt; --reason R [--agent A]</code></td><td>Any non-terminal task → <code>cancelled</code>. Reason required (<code>--reason R</code> or trailing words).</td><td>Commit <code>task N: cancel by A (was S): R</code> + <code>Reason:</code> trailer · JSON <code>task</code>, <code>reason</code> · <code>usage</code>, <code>wrong_state</code></td></tr>
+            <tr><td><code>ready</code></td><td><code>ready &lt;id&gt; [--agent A --area A --priority P --size S --accept ITEM]</code></td><td>Triage <code>inbox → ready</code>; keeps existing fields unless overridden. Result must have <code>project</code>, <code>area</code>, <code>agent</code> and at least one acceptance item.</td><td>Commit <code>task N: ready by A</code> · JSON <code>task</code> · <code>wrong_state</code></td></tr>
+            <tr><td><code>log</code></td><td><code>log [&lt;id&gt;]</code></td><td>Read-only git log of <code>tasks/</code> (or one task when an id is given), newest first, parsed from <code>Task:</code>, <code>Agent:</code>, <code>State:</code> and <code>Reason:</code> trailers.</td><td>No commit · JSON <code>entries</code> (<code>sha</code>, <code>subject</code>, <code>task</code>, <code>agent</code>, <code>state</code>, <code>reason</code>), <code>count</code></td></tr>
+            <tr><td><code>doctor</code></td><td><code>doctor [--fix-lock]</code></td><td>Read-only health report (or stale-lock removal): lock holder and age (stale after 10 minutes), dirty files, branch and HEAD, ahead/behind <code>origin/main</code>. <code>--fix-lock</code> removes the lock only when stale.</td><td>No commit · JSON <code>store</code>, <code>lock</code>, <code>fixed</code>, <code>dirty</code>, <code>branch</code>, <code>head</code>, <code>origin</code>, <code>problems</code> · <code>store_locked</code></td></tr>
+            <tr><td><code>sync</code></td><td><code>sync [--sync-every N] [--force] [--dry-run]</code></td><td>Refuses a dirty store; fetches <code>origin</code>, <code>pull --rebase</code> when behind, and pushes when ahead ≥ N (default 5) or with <code>--force</code>. Verifies <code>origin/main</code> is an ancestor of HEAD first; one extra rebase attempt, then stop. Never force-pushes. <code>--dry-run</code> reports the plan without pulling or pushing.</td><td>No commit · JSON <code>dryRun</code>, <code>ahead</code>, <code>behind</code>, <code>every</code>, <code>pushed</code>, <code>pulled</code>, <code>actions</code> · <code>store_dirty</code>, <code>sync_conflict</code>, <code>git_failed</code></td></tr>
+            <tr><td><code>version</code></td><td><code>version</code></td><td>Prints the tool version (<code>dev</code> unless overridden at build time).</td><td>JSON <code>version</code></td></tr>
+            <tr><td><code>help</code></td><td><code>help [&lt;command&gt;]</code></td><td>Prints top-level usage or per-command flags and examples. Also available as <code>-h</code> / <code>--help</code>.</td><td>No commit · table text; <code>usage</code> for an unknown command</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="subtle code-note"><code>gate</code> and <code>worktree</code> are reserved names in the dispatcher and exit 2 with <code>usage</code>: <code>garnet &lt;name&gt; is not implemented in this release</code>.</p>
+    </div>
+  </section>
+
+  <section class="section" id="options">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Global options</p>
+        <h2>Store resolution, JSON envelope and leases</h2>
+      </div>
+<pre class="code"><code>garnet [--store PATH] [--json] &lt;command&gt; [arguments] [flags]
+
+# store resolution (first match wins)
+--store PATH  →  $GARNET_STORE  →  ~/.local/share/argon/hq
+
+# machine-readable envelope on stdout
+{"ok": true, ...}                         # exit 0
+{"ok": false, "code": "...", "error": "..."}  # exit 1 (domain refusal) or 2 (usage)
+
+# lease duration (claim / renew --lease)
+60m (default) or routing.json defaults.lease_minutes; accepts Go durations
+("60m", "1h30m") or a bare number of minutes ("90")</code></pre>
+      <ul class="invariants">
+        <li><strong>One writer per clone.</strong> Each mutation takes <code>.git/garnet.lock</code> with <code>O_EXCL</code>. Locks are never waited on or automatically removed; a lock older than 10 minutes is stale and can be removed with <code>garnet doctor --fix-lock</code>.</li>
+        <li><strong>Routing defaults.</strong> <code>routing.json</code> may set <code>defaults.lease_minutes</code> (else 60) and <code>defaults.sync_every</code> (else 5). <code>when</code> keys <code>areasAny</code>, <code>sizeAny</code>, <code>tagsAny</code>, <code>priorityAny</code> are unconstrained when absent; first matching rule wins, then an explicit task agent.</li>
+        <li><strong>Commit trailers.</strong> Every task mutation writes <code>Task: &lt;id&gt;</code>, <code>Agent: &lt;id or human&gt;</code>, <code>State: &lt;new state&gt;</code> and optional <code>Reason: &lt;one line&gt;</code>. In the store format, commits touching <code>projects/</code> or <code>routing.json</code> use <code>Area: policy</code> instead of <code>Task:</code>; garnet's current slice does not write policy files.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section" id="states">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">State machine</p>
+        <h2>Transitions from the hq specification</h2>
+        <p>Defined in the private <code>hq</code> store's <code>README.md</code> and <code>SCHEMA.md</code>, enforced by the <code>internal/tasks</code> state machine.</p>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Transition</th><th>By</th><th>Effect</th></tr></thead>
+          <tbody>
+            <tr><td><code>inbox → ready</code></td><td>triage / human (<code>ready</code>)</td><td>Fields filled: area, agent, priority, size, acceptance (≥ 1).</td></tr>
+            <tr><td><code>ready → claimed</code></td><td>worker (<code>claim &lt;id&gt; --agent &lt;a&gt;</code>)</td><td>Atomic: only when <code>state == ready</code>, no <code>claimedBy</code>, and all <code>dependsOn</code> are <code>done</code>; sets <code>claimedBy</code>, <code>claimedAt</code>, <code>leaseUntil = now + lease</code>.</td></tr>
+            <tr><td><code>claimed → claimed</code> (renew)</td><td>owner (<code>renew</code>)</td><td>Extends <code>leaseUntil</code> from now while the lease is live.</td></tr>
+            <tr><td><code>claimed → ready</code></td><td>owner (<code>release</code>) or anyone (<code>reclaim</code> after lease expiry)</td><td>Clears claim fields, records reason or previous owner in the commit.</td></tr>
+            <tr><td><code>claimed → review</code></td><td>owner (<code>review</code>)</td><td>Records branch/worktree/commits when given; clears lease, keeps <code>claimedBy</code>, review requested.</td></tr>
+            <tr><td><code>claimed / ready → blocked</code></td><td>owner or triager (<code>block</code>)</td><td>Requires a non-empty reason; clears the lease; a claimed task keeps its owner until <code>unblock</code>/<code>release</code>.</td></tr>
+            <tr><td><code>blocked → ready</code></td><td>triager (<code>unblock</code>)</td><td>Claim cleared, reason kept in the commit history.</td></tr>
+            <tr><td><code>review → done</code></td><td>reviewer (<code>done</code>)</td><td>Acceptance met; <code>doneAt</code> recorded, lease cleared.</td></tr>
+            <tr><td><code>review → claimed</code></td><td>reviewer</td><td>Changes requested; owner continues from <code>claimed</code>.</td></tr>
+            <tr><td><code>any non-terminal → cancelled</code></td><td>human (<code>cancel</code>)</td><td>Terminal state; reason required.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="subtle code-note">In the current CLI, <code>review → claimed</code> (changes requested) is represented in the store format but has no dedicated command in this slice; <code>release</code> or <code>reclaim</code> return work to <code>ready</code>.</p>
+    </div>
+  </section>
+
+  <section class="section" id="errors">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Failure modes</p>
+        <h2>Error codes and exit status</h2>
+        <p>Exit <code>0</code> for success, <code>1</code> for a domain refusal, <code>2</code> for a usage error. Every code is stable and printed in the JSON <code>code</code> field.</p>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Code</th><th>Exit</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>usage</code></td><td>2</td><td>Bad flags, missing argument, invalid id/state/priority/size/lease, unknown or reserved command.</td></tr>
+            <tr><td><code>not_found</code></td><td>1</td><td>Task id has no file in the store, or a dependency does not exist.</td></tr>
+            <tr><td><code>invalid_task</code></td><td>1</td><td>Task JSON has unknown fields, bad enums/dates, mismatched file prefix or violates state invariants.</td></tr>
+            <tr><td><code>wrong_state</code></td><td>1</td><td>Command requires a different state (for example claiming a <code>review</code> task or cancelling a terminal one).</td></tr>
+            <tr><td><code>lease_held</code></td><td>1</td><td>Task is claimed by another agent or the current agent's lease has expired; use <code>reclaim</code>.</td></tr>
+            <tr><td><code>lease_active</code></td><td>1</td><td><code>reclaim</code> attempted while the lease is still active.</td></tr>
+            <tr><td><code>not_owner</code></td><td>1</td><td><code>renew</code>, <code>release</code>, <code>block</code> or <code>review</code> attempted by a non-owner without <code>--force</code> human override.</td></tr>
+            <tr><td><code>store_locked</code></td><td>1</td><td><code>.git/garnet.lock</code> is held; check <code>doctor</code> and remove only a stale lock with <code>doctor --fix-lock</code>.</td></tr>
+            <tr><td><code>store_dirty</code></td><td>1</td><td>Store working tree has uncommitted changes; a mutation or sync refuses to proceed.</td></tr>
+            <tr><td><code>depends_unmet</code></td><td>1</td><td>One or more <code>dependsOn</code> tasks are not <code>done</code>.</td></tr>
+            <tr><td><code>sync_conflict</code></td><td>1</td><td>Rebase failed, <code>origin/main</code> is missing or is not an ancestor of HEAD after rebase; sync stops without force-pushing.</td></tr>
+            <tr><td><code>git_failed</code></td><td>1</td><td>A git subprocess failed or returned unexpected output.</td></tr>
+            <tr><td><code>invalid_store</code></td><td>1</td><td>Store path is missing, inaccessible or not a git working tree.</td></tr>
+            <tr><td><code>invalid_routing</code></td><td>1</td><td><code>routing.json</code> is malformed or fails strict decoding.</td></tr>
+            <tr><td><code>internal</code></td><td>1</td><td>Unexpected error without a more specific code.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <a class="more" href="./architecture.html">How the store and state machine are built →</a> ·
+      <a href="./index.html#usage">← Back to CLI overview</a>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <span>© 2026 Argon OSS</span>
+    <div class="footer-links">
+      <a href="https://github.com/argon-oss">GitHub org</a>
+      <a href="https://argon-oss.github.io/glyph/">glyph</a>
+      <a href="./index.html#ecosystem">hq (private)</a>
+      <a href="./LICENSE">License</a>
+      <a href="./index.html">Home</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

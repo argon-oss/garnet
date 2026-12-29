@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>garnet — agent workflow router for software projects | Argon OSS</title>
+<meta name="description" content="garnet is an MVP agent workflow router: a single Go standard-library binary over a git-backed JSON task store with atomic claims, leases, routing rules and append-only audit commits.">
+<link rel="icon" type="image/png" href="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v2/avatar/avatar-dark.png">
+<link rel="stylesheet" href="./site.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="garnet — agent workflow router for software projects | Argon OSS">
+<meta property="og:description" content="One Go binary over a git-backed JSON task store: claims are locks, every state change is an audit commit, routing maps task shape to agent, model and budget.">
+<meta property="og:image" content="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v2/avatar/avatar-dark.png">
+<meta property="og:url" content="https://argon-oss.github.io/garnet/">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <nav class="nav" aria-label="Main navigation">
+      <a class="brand" href="./index.html">
+        <img src="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v2/avatar/avatar-dark.png" alt="Argon OSS" width="34" height="34">
+        <span><span class="brand-name">argon-oss</span> <span class="brand-sub">/ garnet</span></span>
+      </a>
+      <ul class="nav-links">
+        <li><a href="./index.html#features" aria-current="page">Features</a></li>
+        <li><a href="./commands.html">Commands</a></li>
+        <li><a href="./architecture.html">Architecture</a></li>
+        <li><a href="./roadmap.html">Status</a></li>
+        <li><a href="https://github.com/argon-oss/garnet">GitHub</a></li>
+      </ul>
+      <a class="btn btn-primary btn-sm" href="https://github.com/argon-oss/garnet#readme">Read the docs</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <img class="hero-mark" src="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v2/avatar/avatar-dark.png" alt="Argon OSS mark" width="56" height="56">
+        <h1>garnet</h1>
+        <p class="hero-pitch">Agent workflow router for software projects — one Go binary over a git-backed JSON task store.</p>
+        <p class="hero-sub">Claims are locks with leases, every state change is an audit commit, routing maps task shape to agent, model and budget, and batch sync never force-pushes.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/argon-oss/garnet">GitHub repository</a>
+          <a class="btn btn-secondary" href="https://github.com/argon-oss/garnet#usage">Read the docs (Usage)</a>
+        </div>
+        <ul class="badges">
+          <li class="badge badge-live"><span class="badge-dot" aria-hidden="true"></span>MVP · in progress</li>
+          <li class="badge">Go stdlib only</li>
+          <li class="badge">single binary</li>
+          <li class="badge">Apache-2.0</li>
+        </ul>
+      </div>
+
+      <div>
+        <div class="terminal" role="img" aria-label="Illustrative terminal session running garnet next, claim, review and done on task 2">
+          <div class="terminal-bar"><span>garnet — illustrative session</span></div>
+<pre><span class="t-dim">$</span> <span class="t-cyan">garnet next</span> --project glyph
+task 2: Wire event handler props to the input dispatcher
+  priority: P1   size: M   project: glyph   area: glyph/input
+  route:    deepseek (rule input-core)
+
+<span class="t-dim">$</span> <span class="t-cyan">garnet claim</span> 2 --agent deepseek
+task 2 claimed by <span class="t-accent">deepseek</span> until 2026-12-28T03:20:00Z
+
+<span class="t-dim">$</span> <span class="t-cyan">garnet review</span> 2 --agent deepseek
+task 2 is in review
+
+<span class="t-dim">$</span> <span class="t-cyan">garnet done</span> 2 --agent savant
+task 2 is <span class="t-accent">done</span> (2026-12-28)</pre>
+        </div>
+        <p class="terminal-caption">Illustrative output matching the README usage — not a live demo. See <a href="./roadmap.html">status</a>.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="features">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">What it does</p>
+        <h2>A queue that stays honest without a server</h2>
+        <p>garnet reads and writes a git repository of JSON task files. The binary owns the protocol: lock, validate, mutate, commit, and push in batches.</p>
+      </div>
+      <div class="grid-3">
+        <article class="card">
+          <span class="card-num">01 / CLAIMS</span>
+          <h3>Claims are locks</h3>
+          <p>Atomic claim under <code>.git/garnet.lock</code> (<code>O_EXCL</code>) with a lease. Re-claim by the same agent while the lease is live is idempotent (<code>alreadyClaimed: true</code>, no commit); refused writes carry <code>lease_held</code> or <code>lease_active</code>.</p>
+        </article>
+        <article class="card">
+          <span class="card-num">02 / AUDIT</span>
+          <h3>Audit by default</h3>
+          <p>One git commit per mutation, append-only, with <code>Task:</code>, <code>Agent:</code>, <code>State:</code> and optional <code>Reason:</code> trailers. <code>garnet log</code> reads the history back as structured records.</p>
+        </article>
+        <article class="card">
+          <span class="card-num">03 / ROUTING</span>
+          <h3>Routing is data</h3>
+          <p><code>routing.json</code> rules match area, size, tags and priority (<code>areasAny</code>, <code>sizeAny</code>, <code>tagsAny</code>, <code>priorityAny</code>); first match wins and yields an agent, model and budget. The engine knows nothing about any project.</p>
+        </article>
+        <article class="card">
+          <span class="card-num">04 / SYNC</span>
+          <h3>Batch sync</h3>
+          <p>Every mutation is a local commit. <code>garnet sync</code> fetches, runs <code>pull --rebase</code>, and pushes when ahead by N commits (default 5) or with <code>--force</code>. Ancestor check before push; never force-push, and divergences report <code>sync_conflict</code>.</p>
+        </article>
+        <article class="card">
+          <span class="card-num">05 / MACHINE</span>
+          <h3>Machine-readable</h3>
+          <p><code>--json</code> on every command, accepted before or after the subcommand. Success prints <code>{"ok":true,...}</code>; refusals print <code>{"ok":false,"code":"...","error":"..."}</code> with exit codes 0, 1 or 2.</p>
+        </article>
+        <article class="card">
+          <span class="card-num">06 / STDLIB</span>
+          <h3>Zero dependencies</h3>
+          <p>Go standard library only — <code>go.mod</code> has no requires. JSON, flags, time and process execution are stdlib; <code>git</code> runs as a subprocess for history, locking and sync. Build one static binary.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="state-machine">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">State machine</p>
+        <h2>Every transition is explicit</h2>
+        <p>The state field in the task file is authoritative for the queue. Each edge below is enforced by a command that writes one commit.</p>
+      </div>
+<pre class="code"><code>inbox ──▶ ready ──▶ claimed ──▶ review ──▶ done
+            ▲         │  │        │
+            │         │  └─▶ blocked ──▶ ready (unblock)
+            └─────────┘  release / reclaim after lease expiry
+review ──▶ claimed (changes requested)   any non-terminal ──▶ cancelled</code></pre>
+      <dl class="legend">
+        <div><dt>inbox → ready</dt><dd><code>ready</code> triage fills area, agent, priority, size and acceptance.</dd></div>
+        <div><dt>ready → claimed</dt><dd><code>claim</code> checks dependencies and sets owner, claimedAt and leaseUntil.</dd></div>
+        <div><dt>claimed → ready</dt><dd><code>release</code> by the owner, or <code>reclaim</code> by anyone after lease expiry.</dd></div>
+        <div><dt>claimed / ready → blocked</dt><dd><code>block</code> requires a reason; <code>unblock</code> clears the claim back to ready.</dd></div>
+        <div><dt>claimed → review</dt><dd><code>review</code> keeps claimedBy, clears the lease and records branch/worktree artifacts.</dd></div>
+        <div><dt>review → done / claimed</dt><dd><code>done</code> sets doneAt; changes requested send the task back to its owner.</dd></div>
+      </dl>
+      <p class="subtle code-note">Any non-terminal state can move to <code>cancelled</code> with <code>cancel --reason</code>. State invariants and trailers are specified in the private <code>hq</code> store format; see <a href="./index.html#ecosystem">Ecosystem</a>.</p>
+    </div>
+  </section>
+
+  <section class="section" id="usage">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">See it</p>
+        <h2>One command per state change</h2>
+        <p>The implemented MVP surface from the README. Run <code>garnet help &lt;command&gt;</code> for flags and examples, or see the full <a href="./commands.html">command reference</a>.</p>
+      </div>
+      <div class="code-layout">
+<pre class="code"><code><span class="cm"># store selection: --store &lt;path&gt; (before or after the command), else</span>
+<span class="cm"># $GARNET_STORE, else ~/.local/share/argon/hq</span>
+garnet --store /path/to/hq list --state ready
+garnet add "Wire event handler props" --project glyph --area glyph/input \
+  --agent deepseek --priority P1 --size M --tag input --tag dom \
+  --depends 1,2 --context "Why and constraints." --accept "typecheck green"
+garnet list [--state S] [--project P] [--agent A] [--json]
+garnet show 2 [--json]
+garnet next --project glyph [--agent deepseek] [--json]
+garnet claim 2 --agent deepseek [--lease 60m] [--force] [--json]
+garnet renew 2 --agent deepseek [--lease 60m]
+garnet release 2 --agent deepseek        <span class="cm"># owner; or --agent human --force</span>
+garnet reclaim 2 [--agent human]         <span class="cm"># only after the lease expired</span>
+garnet block 2 --agent deepseek "waiting on upstream parser"
+garnet unblock 2 --agent deepseek
+garnet review 2 --agent deepseek [--branch B] [--worktree W]
+garnet done 2 --agent savant
+garnet cancel 2 --reason "superseded by 5"
+garnet ready 5 --area glyph/input --agent deepseek --size M \
+  --priority P1 --accept "tests green"
+garnet log [2] [--json]
+garnet doctor [--fix-lock]
+garnet sync [--sync-every 5] [--force] [--dry-run]</code></pre>
+        <aside class="aside-card">
+          <h3>MVP scope</h3>
+          <p><code>gate</code> and <code>worktree</code> are reserved for the next slice and return a usage error. There is no MCP adapter and no automatic sync hook: pushes happen only via <code>garnet sync</code>.</p>
+          <p>The queue is driven by the bundled <code>hq</code> store format — a private git-backed task store cloned locally by default.</p>
+          <p>Read the <a href="https://github.com/argon-oss/garnet#readme">README</a> and the <a href="./commands.html">Commands</a> reference for syntax, JSON fields and error codes.</p>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="claim-protocol">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Concurrency</p>
+        <h2>How a claim works</h2>
+        <p>A claim is the one place where two workers could race. The mutation protocol makes it a single-writer critical section.</p>
+      </div>
+      <ol class="steps">
+        <li><strong>Take the exclusive lock.</strong> Create <code>.git/garnet.lock</code> with <code>O_EXCL</code>; a competing writer fails with <code>store_locked</code> instead of waiting or removing the file.</li>
+        <li><strong>Require a clean store.</strong> Check the working tree with <code>git status --porcelain</code>; uncommitted changes refuse with <code>store_dirty</code>.</li>
+        <li><strong>Re-read and validate.</strong> Decode the task with strict JSON (<code>DisallowUnknownFields</code>) and check enums, dates and state invariants; check dependencies are <code>done</code> (<code>depends_unmet</code>).</li>
+        <li><strong>Write canonically and commit.</strong> Write two-space-indented JSON atomically (temp file, fsync, rename), run <code>git add -- &lt;path&gt;</code>, and commit with <code>Task:</code>, <code>Agent:</code>, <code>State:</code> and optional <code>Reason:</code> trailers. Restore the original file if any step fails.</li>
+        <li><strong>Release the lock.</strong> Refused claims exit 1 with a stable code such as <code>wrong_state</code>, <code>lease_held</code> or <code>depends_unmet</code>; usage errors exit 2 with <code>usage</code>.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="section" id="architecture">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Architecture</p>
+        <h2>Four layers, one direction of dependency</h2>
+        <p>Dependencies flow downward only. The task model and state machine have no knowledge of git, JSON files or the command line.</p>
+      </div>
+      <div class="chain" aria-label="Package chain: cmd/garnet to internal/cli to internal/store and internal/routing to internal/tasks">
+        <span class="chain-node"><code>cmd/garnet</code></span><span class="chain-arrow" aria-hidden="true">→</span>
+        <span class="chain-node"><code>internal/cli</code></span><span class="chain-arrow" aria-hidden="true">→</span>
+        <span class="chain-node"><code>internal/{store, routing}</code></span><span class="chain-arrow" aria-hidden="true">→</span>
+        <span class="chain-node"><code>internal/tasks</code></span>
+      </div>
+      <ul class="layer-list">
+        <li><code>cmd/garnet</code><span>Entry point: constructs the CLI service and passes the process exit code.</span></li>
+        <li><code>internal/cli</code><span>Flag parsing, command dispatch, tables, JSON envelopes and exit codes.</span></li>
+        <li><code>internal/store</code> / <code>routing</code><span>Lock, atomic mutation, commits, sync and routing policy resolution.</span></li>
+        <li><code>internal/tasks</code><span>Task document, canonical codec, validation, coded errors and the state machine.</span></li>
+      </ul>
+      <a class="more" href="./architecture.html">Read the architecture →</a>
+    </div>
+  </section>
+
+  <section class="section" id="status">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Status / roadmap</p>
+        <h2>Honest progress on main</h2>
+        <p>The public repository is live in MVP state. The lifecycle, queue, routing, log, doctor and sync commands are implemented in Go; the runner and worktree slices are still ahead.</p>
+      </div>
+      <div class="grid-2 status-grid">
+        <div class="status-col">
+          <h3>Built</h3>
+          <ul class="check-list done">
+            <li><strong>Task lifecycle</strong> — add, ready, claim, renew, release, reclaim, block, unblock, review, done, cancel</li>
+            <li><strong>Queue &amp; routing</strong> — list, show, next, strict <code>routing.json</code>, <code>--json</code> on every command</li>
+            <li><strong>Store audit &amp; sync</strong> — lock, atomic commits with trailers, log, doctor, batch sync with no force-push</li>
+            <li><strong>Tests</strong> — 105 top-level Go tests plus table subtests against temporary git repositories</li>
+            <li><strong>Public repo</strong> — <code>go test ./...</code>, <code>go vet ./...</code>, <code>gofmt -l .</code>, <code>go build ./cmd/garnet</code> green</li>
+          </ul>
+        </div>
+        <div class="status-col next">
+          <h3>Next</h3>
+          <ul class="check-list todo">
+            <li><strong><code>gate</code> runner</strong> and <strong><code>worktree</code> creation</strong> — reserved; both return a usage error</li>
+            <li><strong>Idea promotion</strong> from <code>ideas/</code> into tasks</li>
+            <li><strong>Optional <code>garnet mcp</code> adapter</strong> — not implemented</li>
+            <li><strong><code>GARNET_GITCONFIG</code></strong> isolated git identity for store commits</li>
+          </ul>
+        </div>
+      </div>
+      <p class="status-note">MVP in progress; <code>gate</code> and <code>worktree</code> are reserved. No MCP adapter and no automatic sync hook — pushes happen via <code>garnet sync</code>.</p>
+      <a class="more" href="./roadmap.html">Full status and development commands →</a>
+    </div>
+  </section>
+
+  <section class="section" id="ecosystem">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Same stack</p>
+        <h2>Ecosystem</h2>
+        <p>Argon OSS builds terminal tools and the internal infrastructure that keeps their work queue honest. Projects are at different stages.</p>
+      </div>
+      <div class="grid-auto">
+        <article class="card">
+          <p class="card-status">Public · MVP in progress</p>
+          <h3>garnet</h3>
+          <p>Agent workflow router written with the Go standard library. This project — task lifecycle, routing and sync are built; <code>gate</code> and <code>worktree</code> are reserved.</p>
+          <div class="tag-row"><span class="tag">Go stdlib</span><span class="tag">Apache-2.0</span></div>
+        </article>
+        <article class="card">
+          <p class="card-status card-status-planned">Private</p>
+          <h3>hq</h3>
+          <p>Private git-backed task store holding tasks, <code>routing.json</code> and project gate definitions. Data only; all operations are performed by garnet or a human.</p>
+          <div class="tag-row"><span class="tag">Private</span><span class="tag">JSON / git</span></div>
+        </article>
+        <article class="card">
+          <p class="card-status">In progress / pre-release</p>
+          <h3>glyph</h3>
+          <p>Terminal UI engine for React with its own ANSI/VT parser, text engine, flex layout and cell-grid screen.</p>
+          <div class="tag-row"><a href="https://argon-oss.github.io/glyph/">argon-oss.github.io/glyph</a></div>
+        </article>
+        <article class="card">
+          <p class="card-status card-status-planned">Planned</p>
+          <h3>nephrite</h3>
+          <p>Agent CLI built on glyph. garnet treats an agent as an external executable and is independent of it.</p>
+          <div class="tag-row"><span class="tag">Planned</span></div>
+        </article>
+        <article class="card">
+          <p class="card-status">Argon OSS</p>
+          <h3>The organization</h3>
+          <p>Open terminal tooling with strict dependency boundaries and public design decisions.</p>
+          <div class="tag-row"><a href="https://github.com/argon-oss">github.com/argon-oss</a></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="constraints">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Design constraints</p>
+        <h2>Small by construction</h2>
+        <p>The contract is deliberately narrow so the binary can be read, audited and run anywhere <code>git</code> is available.</p>
+      </div>
+      <div class="strip">
+        <div class="strip-item"><strong>Go stdlib only</strong><span>No external modules in <code>go.mod</code>; <code>git</code> via subprocess.</span></div>
+        <div class="strip-item"><strong>Strict JSON store</strong><span><code>DisallowUnknownFields</code> on read; canonical two-space JSON on write.</span></div>
+        <div class="strip-item"><strong>No force-push</strong><span>Rebase and verify ancestry before push; stop with <code>sync_conflict</code>.</span></div>
+        <div class="strip-item"><strong>Apache-2.0</strong><span><a href="./LICENSE">License</a> · Copyright 2026 Argon OSS.</span></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <span>© 2026 Argon OSS</span>
+    <div class="footer-links">
+      <a href="https://github.com/argon-oss">GitHub org</a>
+      <a href="https://argon-oss.github.io/glyph/">glyph</a>
+      <a href="./index.html#ecosystem">hq (private)</a>
+      <a href="./LICENSE">License</a>
+      <a href="./commands.html">Commands</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>
