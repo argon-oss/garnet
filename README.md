@@ -21,7 +21,7 @@ whatever store you point it at (for Argon OSS that is the private
 
 > **Status: MVP.** The task lifecycle, queue, routing, log, doctor and sync
 > commands below are implemented in Go (standard library only). `gate` and
-> `worktree` are reserved for the next slice.
+> `worktree` are reserved for the next slice; see "Not in this release".
 
 ## Build
 
@@ -54,11 +54,16 @@ garnet ready 5 --area glyph/input --agent deepseek --size M \
   --priority P1 --accept "tests green"
 garnet log [2] [--json]
 garnet doctor [--fix-lock | --init-gitconfig]
-garnet sync [--sync-every 5] [--force] [--dry-run]
+garnet sync [--sync-every 5] [--force] [--dry-run] [--agent A]
 ```
 
-`add` creates `tasks/NNNN-slug.json` in state `inbox` (id = max id + 1) and
-commits `task N: add "<title>"`. `claim` warns on stderr when `--agent`
+`add` creates `tasks/NNNN-slug.json` in state `inbox` (id = max id + 1, at
+most 9999; ids are 4 digits and are never reused) and commits
+`task N: add "<title>"`. Dependencies given with `--depends` must be existing
+tasks (not ideas), cannot be the task itself and cannot form a cycle; `ready`
+re-checks the task's dependencies. Required string flags and `--accept` items
+are trimmed; blank values are usage errors and duplicate acceptance items are
+dropped. `claim` warns on stderr when `--agent`
 differs from the routed agent (`--force` silences it) and is idempotent for the
 same agent while the lease is unexpired (`alreadyClaimed: true`, no commit).
 `next` orders ready tasks by priority (P0 first), then created, then id,
@@ -106,50 +111,28 @@ With `--json` every command prints `{"ok":true,...}` on stdout; refusals print
   the result.
 - **Apache-2.0.**
 
-## Planned CLI
+## Not in this release
+
+`gate` and `worktree` are reserved command names that exit 2 with a usage
+error, and there is no `garnet mcp` server yet. Tasks carry no worktree or
+gate execution; `log`, `doctor`, `sync` and the full task lifecycle above are
+implemented along with the `GARNET_GITCONFIG` isolation described under
+Design constraints.
+
+## Layout
 
 ```
-garnet add "title" --project glyph --area glyph/input --size M
-garnet list [--state ready] [--project glyph] [--json]
-garnet show <id>
-garnet next --project glyph [--agent deepseek]
-garnet claim <id> --agent deepseek        # atomic: ready -> claimed, lease set
-garnet renew <id> --agent deepseek
-garnet release <id> --agent deepseek      # claim cleared, back to ready
-garnet reclaim <id>                       # only after lease expiry
-garnet block <id> "reason" --agent deepseek
-garnet unblock <id>
-garnet review <id> --agent deepseek       # claimed -> review
-garnet done <id> --agent muse             # review -> done
-garnet gate <id>                          # run projects/<name>.json gates in the worktree
-garnet worktree <id>                      # create branch + worktree for the task
-garnet log [<id>]                         # git log of the store, filtered by task
-garnet sync [--sync-every 5]              # pull --rebase, then push if ahead
-```
-
-`--store <path>` or `GARNET_STORE` selects the task store; the default is
-`~/.local/share/argon/hq`.
-
-Every command has `--json` for machine-readable output (agents consume it;
-humans read the table). Exit codes: `0` success, `1` domain refusal (wrong
-state, lease held by someone else, gate failed), `2` usage error.
-
-## Layout (intended)
-
-```
-cmd/garnet/main.go      entry point (flag parsing, dispatch)
-internal/store/         read, validate, lock, commit, sync a store clone
-internal/tasks/         task model, JSON codec, state machine
-internal/routing/       policy loading and rule matching
-internal/workspace/     branches and worktrees per task
-internal/gates/         run project gate commands
-internal/cli/           command implementations and rendering
+cmd/garnet/main.go      entry point: global flag scan and service run
+internal/tasks/         task model, strict JSON codec, validation, state machine
+internal/store/         open, read, lock, mutate/commit, log, sync, doctor helpers
+internal/routing/       routing.json loading, validation and rule matching
+internal/cli/           flag parsing, command implementations, help and rendering
 go.mod                  module github.com/argon-oss/garnet, zero requires
-testdata/               sample store fixtures
 ```
 
-Tests are `go test ./...` against temporary git repositories created under
-`t.TempDir()`. The store format and state machine are specified in the `hq`
+Tests live next to the code as `*_test.go`; there is no `testdata/`
+directory. Tests are `go test ./...` against temporary git repositories created
+under `t.TempDir()`. The store format and state machine are specified in the `hq`
 repository's `README.md` and `SCHEMA.md`.
 
 ## Relationship to `nephrite`
