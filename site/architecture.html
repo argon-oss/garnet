@@ -70,13 +70,19 @@ internal/tasks/
   state.go                transitions: Claim, Renew, Release, Reclaim, Block,
                           Unblock, Promote, Review, Done, Cancel
   errors.go               stable coded errors (Code, Error, Errorf, Wrap, CodeOf)
-  *_test.go
+  state_test.go
 internal/store/
   store.go                ResolvePath, Open, task file discovery, git invocation
+  gitconfig.go            GARNET_GITCONFIG isolation, effective identity,
+                          doctor --init-gitconfig (DefaultGitConfigContent)
   lock.go                 .git/garnet.lock (O_EXCL), 10-minute stale threshold
-  mutate.go               Create/Update: lock, clean tree, atomic write, commit, rollback
-  sync.go                 Log trailers, TrackingStatus, Sync (rebase, ancestor check, push)
-  *_test.go
+  mutate.go               Create/Update: lock, clean tree, dependency validation,
+                          id <= 9999, atomic write, commit, rollback
+  sync.go                 Log trailers, TrackingStatus, Sync (lock, rebase,
+                          ancestor check, push)
+  gitconfig_test.go
+  store_test.go
+  sync_test.go
 internal/routing/
   routing.go              strict routing.json decode, rule matching, defaults
   routing_test.go
@@ -87,7 +93,10 @@ internal/cli/
   commands.go             add, list, show, claim, renew, release, reclaim, block,
                           unblock, review, done, cancel, ready
   commands_queue.go       next, log, doctor, sync
-  *_test.go
+  doctor_test.go
+  fixture_test.go
+  lifecycle_test.go
+  sync_test.go
 go.mod                    module github.com/argon-oss/garnet, go 1.27, zero requires
 site/                     this static landing site, published to argon-oss.github.io/garnet</code></pre>
       <p class="subtle code-note">Tests create temporary git repositories under <code>t.TempDir()</code> with isolated git configuration; there is no shared fixture checkout.</p>
@@ -103,7 +112,8 @@ site/                     this static landing site, published to argon-oss.githu
       </div>
       <ul class="invariants">
         <li><strong>Strict JSON at decode.</strong> <code>tasks.Decode</code> and <code>routing.Decode</code> use <code>json.Decoder.DisallowUnknownFields</code> and reject trailing data, so a typo fails at <code>claim</code> time instead of surfacing in a later commit. Writes are canonical two-space-indented UTF-8 JSON with a trailing newline.</li>
-        <li><strong>One writer per clone.</strong> Every mutation takes <code>.git/garnet.lock</code> with <code>O_EXCL</code> and releases it on return. The lock is never waited on and never removed automatically; a lock older than 10 minutes is stale and may be removed by <code>garnet doctor --fix-lock</code>.</li>
+        <li><strong>One writer per clone.</strong> Every mutation takes <code>.git/garnet.lock</code> with <code>O_EXCL</code> and releases it on return. The lock is never waited on and never removed automatically; a lock older than 10 minutes is stale and may be removed by <code>garnet doctor --fix-lock</code>. A real <code>sync</code> takes the same lock (recording <code>--agent</code>, default <code>human</code>); <code>--dry-run</code> is lock-free.</li>
+        <li><strong>Isolated git identity.</strong> When <code>GARNET_GITCONFIG</code> is set, every git subprocess runs with <code>GIT_CONFIG_GLOBAL=&lt;path&gt;</code> and <code>GIT_CONFIG_NOSYSTEM=1</code>, and the path must exist (else <code>git_failed</code>); when unset, ambient git config is unchanged. <code>doctor</code> reads the effective identity with the same environment and <code>doctor --init-gitconfig</code> creates the default bot config only when absent.</li>
         <li><strong>Clean tree before mutation.</strong> <code>Update</code> and <code>Create</code> refuse with <code>store_dirty</code> when <code>git status --porcelain --untracked-files=all</code> reports any change outside <code>.git</code>.</li>
         <li><strong>Atomic mutation with rollback.</strong> Under the lock, re-read and validate the task, apply the state transition, validate the result, write via a temp file + <code>Sync</code> + <code>Rename</code>, stage only that path with <code>git add -- &lt;path&gt;</code>, and commit with trailers. If any step after the write fails, the file is restored and the path unstaged.</li>
         <li><strong>Never force-push.</strong> <code>sync</code> fetches <code>origin</code>, runs <code>pull --rebase</code> when behind, verifies <code>origin/main</code> is an ancestor of HEAD, rebases once more if not, and stops with <code>sync_conflict</code> (aborting the failed rebase) rather than rewriting remote history.</li>
@@ -176,7 +186,7 @@ Reason: optional, one line</code></pre>
         <li><strong>Project gate runner.</strong><p><code>projects/&lt;name&gt;.json</code> gate definitions are part of the store format, not executed by this release.</p></li>
         <li><strong><code>.git/garnet/claims.log</code>.</strong><p>Append-only local claim-attempt log described in <code>SCHEMA.md</code> is not written.</p></li>
         <li><strong>Idea promotion.</strong><p><code>ideas/</code> documents are not promoted into tasks by the CLI.</p></li>
-        <li><strong>MCP adapter and <code>GARNET_GITCONFIG</code>.</strong><p>No <code>garnet mcp</code> command and no isolated git identity environment handling for store commits.</p></li>
+        <li><strong>MCP adapter.</strong><p>No <code>garnet mcp</code> command.</p></li>
         <li><strong>Auto-sync hook.</strong><p>No push is triggered by a mutation; the clone is pushed only when <code>garnet sync</code> is run.</p></li>
       </ul>
       <a class="more" href="./commands.html">Command reference →</a> ·

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Status &amp; roadmap — garnet | Argon OSS</title>
-<meta name="description" content="Current MVP status, built vs next slices and verification commands for garnet: 128 Go tests, go vet, gofmt and go build green; gate runner and worktree creation reserved.">
+<meta name="description" content="Current MVP status, built vs next slices and verification commands for garnet: 128 Go tests, go vet, gofmt and go build verified on this tree; gate, worktree and MCP slices reserved.">
 <meta name="theme-color" content="#0e1116">
 <link rel="icon" href="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v3/favicon/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" sizes="32x32" href="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v3/favicon/favicon-32.png">
@@ -52,8 +52,8 @@
     <div class="wrap">
       <div class="section-head">
         <p class="eyebrow">Current state</p>
-        <h2>Green on main</h2>
-        <p>Verification runs on <code>main</code> against temporary git repositories created under <code>t.TempDir()</code>.</p>
+        <h2>Verified on this tree</h2>
+        <p>Verification was run on this tree against temporary git repositories created under <code>t.TempDir()</code>.</p>
       </div>
       <div class="strip">
         <div class="strip-item"><strong>128 top-level Go tests</strong><span>Plus table subtests across <code>tasks</code>, <code>store</code>, <code>routing</code> and <code>cli</code>.</span></div>
@@ -79,7 +79,9 @@
             <li><strong>Queue &amp; routing</strong> — list, show, next; strict <code>routing.json</code> rules matching area, size, tags and priority</li>
             <li><strong>Claims as locks</strong> — <code>.git/garnet.lock</code> (<code>O_EXCL</code>), leases, idempotent re-claim, <code>reclaim</code> after expiry</li>
             <li><strong>Audit &amp; diagnostics</strong> — one commit per mutation with <code>Task:</code>/<code>Agent:</code>/<code>State:</code>/<code>Reason:</code> trailers, <code>log</code>, <code>doctor</code></li>
-            <li><strong>Batch sync</strong> — fetch, <code>pull --rebase</code>, ancestor check, push; never force-push</li>
+            <li><strong>Batch sync</strong> — real sync takes <code>.git/garnet.lock</code> (recording <code>--agent</code>, default <code>human</code>); fetch, <code>pull --rebase</code>, ancestor check, push; <code>--dry-run</code> is lock-free; never force-push</li>
+            <li><strong>Isolated git identity</strong> — <code>GARNET_GITCONFIG</code> for store commits; <code>doctor</code> reports effective user/email/signing and <code>doctor --init-gitconfig</code> writes the default bot config without overwriting</li>
+            <li><strong>Strict input validation</strong> — dependencies must be existing tasks (no self, no cycles, id ≤ 9999); trimmed required strings, deduped acceptance items, and <code>block</code> accepts id and reason in either order</li>
             <li><strong>Machine-readable CLI</strong> — <code>--json</code> envelope, stable error codes, exit codes 0/1/2</li>
           </ul>
         </div>
@@ -90,7 +92,6 @@
             <li><strong><code>worktree</code> creation</strong> — reserved; returns a usage error in this release</li>
             <li><strong>Idea promotion</strong> from <code>ideas/</code> into tasks</li>
             <li><strong>Optional <code>garnet mcp</code> adapter</strong> — not implemented</li>
-            <li><strong><code>GARNET_GITCONFIG</code></strong> isolated git identity for store commits</li>
           </ul>
         </div>
       </div>

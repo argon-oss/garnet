@@ -73,7 +73,7 @@ task 2 claimed by <span class="t-accent">deepseek</span> until 2026-12-28T03:20:
 <span class="t-dim">$</span> <span class="t-cyan">garnet review</span> 2 --agent deepseek
 task 2 is in review
 
-<span class="t-dim">$</span> <span class="t-cyan">garnet done</span> 2 --agent savant
+<span class="t-dim">$</span> <span class="t-cyan">garnet done</span> 2 --agent muse
 task 2 is <span class="t-accent">done</span> (2026-12-28)</pre>
         </div>
         <p class="terminal-caption">Illustrative output matching the README usage — not a live demo. See <a href="./roadmap.html">status</a>.</p>
@@ -97,7 +97,7 @@ task 2 is <span class="t-accent">done</span> (2026-12-28)</pre>
         <article class="card">
           <span class="card-num">02 / AUDIT</span>
           <h3>Audit by default</h3>
-          <p>One git commit per mutation, append-only, with <code>Task:</code>, <code>Agent:</code>, <code>State:</code> and optional <code>Reason:</code> trailers. <code>garnet log</code> reads the history back as structured records.</p>
+          <p>One git commit per mutation, append-only, with <code>Task:</code>, <code>Agent:</code>, <code>State:</code> and optional <code>Reason:</code> trailers. <code>garnet log</code> reads the history back as structured records. With <code>GARNET_GITCONFIG</code> set, store commits use an isolated git identity; <code>garnet doctor</code> reports the effective user, email and signing state.</p>
         </article>
         <article class="card">
           <span class="card-num">03 / ROUTING</span>
@@ -107,7 +107,7 @@ task 2 is <span class="t-accent">done</span> (2026-12-28)</pre>
         <article class="card">
           <span class="card-num">04 / SYNC</span>
           <h3>Batch sync</h3>
-          <p>Every mutation is a local commit. <code>garnet sync</code> fetches, runs <code>pull --rebase</code>, and pushes when ahead by N commits (default 5) or with <code>--force</code>. Ancestor check before push; never force-push, and divergences report <code>sync_conflict</code>.</p>
+          <p>Every mutation is a local commit. <code>garnet sync</code> fetches, runs <code>pull --rebase</code>, and pushes when ahead by N commits (default 5) or with <code>--force</code>. A real sync takes the exclusive store lock, recording <code>--agent A</code> (default <code>human</code>) as holder; <code>--dry-run</code> is lock-free. Ancestor check before push; never force-push, and divergences report <code>sync_conflict</code>.</p>
         </article>
         <article class="card">
           <span class="card-num">05 / MACHINE</span>
@@ -176,8 +176,8 @@ garnet cancel 2 --reason "superseded by 5"
 garnet ready 5 --area glyph/input --agent deepseek --size M \
   --priority P1 --accept "tests green"
 garnet log [2] [--json]
-garnet doctor [--fix-lock]
-garnet sync [--sync-every 5] [--force] [--dry-run]</code></pre>
+garnet doctor [--fix-lock | --init-gitconfig]
+garnet sync [--sync-every 5] [--force] [--dry-run] [--agent A]</code></pre>
         <aside class="aside-card">
           <h3>MVP scope</h3>
           <p><code>gate</code> and <code>worktree</code> are reserved for the next slice and return a usage error. There is no MCP adapter and no automatic sync hook: pushes happen only via <code>garnet sync</code>.</p>
@@ -233,7 +233,7 @@ garnet sync [--sync-every 5] [--force] [--dry-run]</code></pre>
       <div class="section-head">
         <p class="eyebrow">Status / roadmap</p>
         <h2>Honest progress on main</h2>
-        <p>The public repository is live in MVP state. The lifecycle, queue, routing, log, doctor and sync commands are implemented in Go; the runner and worktree slices are still ahead.</p>
+        <p>The public repository is live in MVP state. The lifecycle, queue, routing, log, doctor and sync commands are implemented in Go, including <code>GARNET_GITCONFIG</code> isolation; the gate runner, worktree creation and optional MCP adapter are still ahead.</p>
       </div>
       <div class="grid-2 status-grid">
         <div class="status-col">
@@ -242,8 +242,10 @@ garnet sync [--sync-every 5] [--force] [--dry-run]</code></pre>
             <li><strong>Task lifecycle</strong> — add, ready, claim, renew, release, reclaim, block, unblock, review, done, cancel</li>
             <li><strong>Queue &amp; routing</strong> — list, show, next, strict <code>routing.json</code>, <code>--json</code> on every command</li>
             <li><strong>Store audit &amp; sync</strong> — lock, atomic commits with trailers, log, doctor, batch sync with no force-push</li>
+            <li><strong>Isolated git identity</strong> — <code>GARNET_GITCONFIG</code> for store commits, <code>doctor</code> identity report and <code>doctor --init-gitconfig</code></li>
+            <li><strong>Validation</strong> — dependency rules (existing tasks, no cycles, id ≤ 9999), trimmed strings, deduped acceptance items</li>
             <li><strong>Tests</strong> — 128 top-level Go tests plus table subtests against temporary git repositories</li>
-            <li><strong>Public repo</strong> — <code>go test ./...</code>, <code>go vet ./...</code>, <code>gofmt -l .</code>, <code>go build ./cmd/garnet</code> green</li>
+            <li><strong>Public repo</strong> — <code>go test ./...</code>, <code>go vet ./...</code>, <code>gofmt -l .</code>, <code>go build ./cmd/garnet</code> verified on this tree</li>
           </ul>
         </div>
         <div class="status-col next">
@@ -252,7 +254,6 @@ garnet sync [--sync-every 5] [--force] [--dry-run]</code></pre>
             <li><strong><code>gate</code> runner</strong> and <strong><code>worktree</code> creation</strong> — reserved; both return a usage error</li>
             <li><strong>Idea promotion</strong> from <code>ideas/</code> into tasks</li>
             <li><strong>Optional <code>garnet mcp</code> adapter</strong> — not implemented</li>
-            <li><strong><code>GARNET_GITCONFIG</code></strong> isolated git identity for store commits</li>
           </ul>
         </div>
       </div>
