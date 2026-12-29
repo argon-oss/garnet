@@ -15,6 +15,11 @@ import (
 	"github.com/argon-oss/garnet/internal/tasks"
 )
 
+// MaxTaskID is the largest task id that fits the NNNN-slug.json file name
+// format (four digits). ids are never reused, so a store at the limit cannot
+// allocate another task.
+const MaxTaskID = 9999
+
 // DefaultStorePath is the default store location relative to the home
 // directory.
 const DefaultStorePath = ".local/share/argon/hq"

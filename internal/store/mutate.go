@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/argon-oss/garnet/internal/tasks"
@@ -242,15 +243,13 @@ func (s *Store) Create(t *tasks.Task, agent string) (*tasks.Task, string, error)
 			return nil, "", err
 		}
 	}
+	if next.ID > MaxTaskID {
+		return nil, "", tasks.Errorf(tasks.CodeInvalidTask, "task id %d exceeds the maximum id %d (task ids are 4 digits); no task can be allocated", next.ID, MaxTaskID)
+	}
 	// Dependencies are part of the contract: a task may only depend on tasks
-	// that exist and parse.
-	for _, dep := range next.DependsOn {
-		if _, _, err := s.LoadTask(dep); err != nil {
-			if tasks.CodeOf(err) == tasks.CodeNotFound {
-				return nil, "", tasks.Errorf(tasks.CodeNotFound, "dependency %d does not exist", dep)
-			}
-			return nil, "", fmt.Errorf("check dependency %d: %w", dep, err)
-		}
+	// (not ideas), never on itself, and never through a cycle.
+	if err := s.CheckDependencies(next.ID, next.DependsOn); err != nil {
+		return nil, "", err
 	}
 	if err := tasks.Validate(next); err != nil {
 		return nil, "", tasks.Errorf(tasks.CodeInvalidTask, "new task is invalid: %v", err)
@@ -298,6 +297,93 @@ func (s *Store) Create(t *tasks.Task, agent string) (*tasks.Task, string, error)
 		return nil, "", err
 	}
 	return tasks.Prepare(next), rel, nil
+}
+
+// CheckDependencies validates the dependsOn list of task id: every
+// dependency must be an existing task document (kind task, not an idea),
+// must not be id itself, and the whole reachable graph must be acyclic. It
+// is called before a task is created (Create) and when an inbox task is
+// promoted to ready (cmdReady), so a cycle can never make a task permanently
+// unclaimable.
+func (s *Store) CheckDependencies(id int, deps []int) error {
+	if len(deps) == 0 {
+		return nil
+	}
+	depsOf := map[int][]int{id: deps}
+	load := func(n int) (*tasks.Task, error) {
+		t, _, err := s.LoadTask(n)
+		if err != nil {
+			if tasks.CodeOf(err) == tasks.CodeNotFound {
+				return nil, tasks.Errorf(tasks.CodeNotFound, "dependency %d does not exist", n)
+			}
+			return nil, fmt.Errorf("check dependency %d: %w", n, err)
+		}
+		return t, nil
+	}
+	for _, dep := range deps {
+		if dep == id {
+			return tasks.Errorf(tasks.CodeInvalidTask, "task %d cannot depend on itself", id)
+		}
+		t, err := load(dep)
+		if err != nil {
+			return err
+		}
+		if t.Kind != tasks.KindTask {
+			return tasks.Errorf(tasks.CodeInvalidTask, "dependency %d is a %s, not a task", dep, t.Kind)
+		}
+	}
+	// Iterative DFS over the graph; a node on the current path closes a cycle.
+	const (
+		unseen = iota
+		active
+		done
+	)
+	state := map[int]int{}
+	var visit func(n int, path []int) error
+	visit = func(n int, path []int) error {
+		state[n] = active
+		path = append(path, n)
+		next, ok := depsOf[n]
+		if !ok {
+			t, _, err := s.LoadTask(n)
+			if err != nil {
+				if tasks.CodeOf(err) == tasks.CodeNotFound {
+					return nil
+				}
+				return fmt.Errorf("check dependency %d: %w", n, err)
+			}
+			next = t.DependsOn
+		}
+		for _, dep := range next {
+			switch state[dep] {
+			case active:
+				cycle := append(append([]int(nil), path...), dep)
+				return tasks.Errorf(tasks.CodeInvalidTask, "dependency cycle: %s", formatCycle(cycle))
+			case unseen:
+				if err := visit(dep, path); err != nil {
+					return err
+				}
+			}
+		}
+		state[n] = done
+		return nil
+	}
+	for _, dep := range deps {
+		if state[dep] == unseen {
+			if err := visit(dep, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func formatCycle(cycle []int) string {
+	parts := make([]string, len(cycle))
+	for i, n := range cycle {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, " -> ")
 }
 
 // idTaken reports whether any task file name starts with the id. It reads the

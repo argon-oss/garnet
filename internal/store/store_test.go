@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -228,6 +229,139 @@ func TestLoadTask(t *testing.T) {
 	}
 	if _, _, err := s.LoadTask(99); tasks.CodeOf(err) != tasks.CodeNotFound {
 		t.Fatalf("missing task: %v (%s)", err, tasks.CodeOf(err))
+	}
+}
+
+func TestCreateRejectsIDOverflow(t *testing.T) {
+	dir := newRepo(t)
+	writeFile(t, filepath.Join(dir, "tasks/9999-big.json"), seedJSON(9999, "Big", tasks.StateInbox))
+	runGitT(t, dir, "add", "tasks/9999-big.json")
+	runGitT(t, dir, "commit", "-q", "-m", "seed: max id")
+	s := openRepo(t, dir)
+	before := commitCount(t, dir)
+	// NextID would be 10000, which does not fit NNNN-slug.json; refuse before
+	// writing anything.
+	_, _, err := s.Create(&tasks.Task{
+		Schema: 1, Title: "One too many", Kind: tasks.KindTask, State: tasks.StateInbox,
+		Project: "glyph", Created: "2026-12-20", Updated: "2026-12-20",
+	}, "human")
+	if tasks.CodeOf(err) != tasks.CodeInvalidTask || !strings.Contains(err.Error(), "9999") || !strings.Contains(err.Error(), "10000") {
+		t.Fatalf("want invalid_task naming the limit, got %v (%s)", err, tasks.CodeOf(err))
+	}
+	// An explicit id above the limit is refused the same way.
+	_, _, err = s.Create(&tasks.Task{
+		Schema: 1, ID: 10000, Title: "Explicit", Kind: tasks.KindTask, State: tasks.StateInbox,
+		Project: "glyph", Created: "2026-12-20", Updated: "2026-12-20",
+	}, "human")
+	if tasks.CodeOf(err) != tasks.CodeInvalidTask {
+		t.Fatalf("explicit id > max: %v", err)
+	}
+	if commitCount(t, dir) != before {
+		t.Fatal("refused create must not commit")
+	}
+	if st := runGitT(t, dir, "status", "--porcelain"); st != "" {
+		t.Fatalf("store dirty after refused create: %q", st)
+	}
+	all, err := s.ListTasks()
+	if err != nil || len(all) != 4 {
+		t.Fatalf("ListTasks after refusal = %d, %v", len(all), err)
+	}
+}
+
+func TestCreateValidatesDependencies(t *testing.T) {
+	dir := newRepo(t)
+	reseed := func(files map[string]string, msg string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, "tasks"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range files {
+			writeFile(t, filepath.Join(dir, name), content)
+			runGitT(t, dir, "add", name)
+		}
+		runGitT(t, dir, "commit", "-q", "-m", msg)
+	}
+	// Task 1 depends on 2 and 2 on 1: a cycle. Task 4 is an idea document.
+	t1 := seedJSON(1, "A", tasks.StateReady)
+	t1 = strings.Replace(t1, `"acceptance": [`, `"dependsOn": [2],`+"\n  "+`"acceptance": [`, 1)
+	t2 := seedJSON(2, "B", tasks.StateReady)
+	t2 = strings.Replace(t2, `"acceptance": [`, `"dependsOn": [1],`+"\n  "+`"acceptance": [`, 1)
+	idea, err := tasks.Encode(&tasks.Task{
+		Schema: 1, ID: 4, Title: "An idea", Kind: tasks.KindIdea, State: tasks.StateInbox,
+		Created: "2026-12-20", Updated: "2026-12-20",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGitT(t, dir, "rm", "-q", "tasks/0001-bidi-conformance.json", "tasks/0002-event-handler-props.json", "tasks/0003-components-and-hooks.json")
+	reseed(map[string]string{
+		"tasks/0001-a.json":    t1,
+		"tasks/0002-b.json":    t2,
+		"tasks/0003-c.json":    seedJSON(3, "C", tasks.StateReady),
+		"tasks/0004-idea.json": string(idea),
+	}, "seed: dependency shapes")
+	s := openRepo(t, dir)
+	before := commitCount(t, dir)
+	newTask := func(deps ...int) *tasks.Task {
+		return &tasks.Task{
+			Schema: 1, Title: "New", Kind: tasks.KindTask, State: tasks.StateInbox,
+			Project: "glyph", DependsOn: deps, Created: "2026-12-20", Updated: "2026-12-20",
+		}
+	}
+	// Next id is 5: self-dependency.
+	if _, _, err := s.Create(newTask(5), "human"); tasks.CodeOf(err) != tasks.CodeInvalidTask || !strings.Contains(err.Error(), "cannot depend on itself") {
+		t.Fatalf("self dependency: %v (%s)", err, tasks.CodeOf(err))
+	}
+	// A dependency that does not exist is still not_found.
+	if _, _, err := s.Create(newTask(99), "human"); tasks.CodeOf(err) != tasks.CodeNotFound {
+		t.Fatalf("missing dependency: %v (%s)", err, tasks.CodeOf(err))
+	}
+	// An idea is not a task dependency.
+	if _, _, err := s.Create(newTask(4), "human"); tasks.CodeOf(err) != tasks.CodeInvalidTask || !strings.Contains(err.Error(), "idea") {
+		t.Fatalf("idea dependency: %v (%s)", err, tasks.CodeOf(err))
+	}
+	// Depending on either member of the 1<->2 cycle closes a cycle 5 -> 1 -> 2 -> 1.
+	if _, _, err := s.Create(newTask(1), "human"); tasks.CodeOf(err) != tasks.CodeInvalidTask || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("cycle dependency: %v (%s)", err, tasks.CodeOf(err))
+	}
+	if commitCount(t, dir) != before {
+		t.Fatal("refused creates must not commit")
+	}
+	if st := runGitT(t, dir, "status", "--porcelain"); st != "" {
+		t.Fatalf("store dirty after refused creates: %q", st)
+	}
+	// The dependency graph is fine for task 3 (no deps).
+	if _, _, err := s.Create(newTask(3), "human"); err != nil {
+		t.Fatalf("acyclic dependency: %v", err)
+	}
+}
+
+func TestCheckDependenciesTransitiveAndChain(t *testing.T) {
+	dir := newRepo(t)
+	s := openRepo(t, dir)
+	runGitT(t, dir, "rm", "-q", "tasks/0002-event-handler-props.json", "tasks/0003-components-and-hooks.json")
+	runGitT(t, dir, "commit", "-q", "-m", "seed: drop tasks for chain")
+	// Chain: 2 depends on 1, 3 depends on 2. A new task depending on 3 is fine.
+	for _, pair := range []struct{ id, dep int }{{2, 1}, {3, 2}} {
+		content := seedJSON(pair.id, "T", tasks.StateReady)
+		content = strings.Replace(content, `"acceptance": [`, fmt.Sprintf(`"dependsOn": [%d],`+"\n  "+`"acceptance": [`, pair.dep), 1)
+		writeFile(t, filepath.Join(dir, fmt.Sprintf("tasks/%04d-t.json", pair.id)), content)
+		runGitT(t, dir, "add", fmt.Sprintf("tasks/%04d-t.json", pair.id))
+		runGitT(t, dir, "commit", "-q", "-m", fmt.Sprintf("seed: %d depends on %d", pair.id, pair.dep))
+	}
+	if err := s.CheckDependencies(4, []int{3}); err != nil {
+		t.Fatalf("chain of length 3 rejected: %v", err)
+	}
+	// A cycle underneath the immediate dependency is found transitively.
+	content := seedJSON(1, "A", tasks.StateReady)
+	content = strings.Replace(content, `"acceptance": [`, `"dependsOn": [3],`+"\n  "+`"acceptance": [`, 1)
+	runGitT(t, dir, "rm", "-q", "tasks/0001-bidi-conformance.json")
+	writeFile(t, filepath.Join(dir, "tasks/0001-a.json"), content)
+	runGitT(t, dir, "add", "tasks/0001-a.json")
+	runGitT(t, dir, "commit", "-q", "-m", "seed: close the chain into a cycle")
+	err := s.CheckDependencies(4, []int{3})
+	if tasks.CodeOf(err) != tasks.CodeInvalidTask || !strings.Contains(err.Error(), "cycle") || !strings.Contains(err.Error(), "3 -> 2 -> 1 -> 3") {
+		t.Fatalf("transitive cycle: %v (%s)", err, tasks.CodeOf(err))
 	}
 }
 
