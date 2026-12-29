@@ -189,8 +189,11 @@ func (s *Store) DiffCounts(from, to string) (int, error) {
 
 // IsAncestor reports whether commit a is an ancestor of commit b.
 func (s *Store) IsAncestor(a, b string) (bool, error) {
-	cmd := s.gitCommand("merge-base", "--is-ancestor", a, b)
-	err := cmd.Run()
+	cmd, err := s.gitCommand("merge-base", "--is-ancestor", a, b)
+	if err != nil {
+		return false, err
+	}
+	err = cmd.Run()
 	if err == nil {
 		return true, nil
 	}

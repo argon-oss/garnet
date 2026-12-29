@@ -73,6 +73,12 @@ func Open(explicit string) (*Store, error) {
 		return nil, tasks.Errorf(tasks.CodeInvalidStore, "store %s is not a directory", abs)
 	}
 	s := &Store{Root: abs, Now: func() time.Time { return time.Now().UTC() }}
+	// A set-but-invalid GARNET_GITCONFIG is a git_failed error in its own
+	// right, not an invalid store; surface it before the rev-parse below
+	// (which would otherwise wrap it as invalid_store).
+	if err := validateGitConfig(GitConfigPath()); err != nil {
+		return nil, err
+	}
 	out, err := s.git("rev-parse", "--show-toplevel", "--absolute-git-dir")
 	if err != nil {
 		return nil, tasks.Errorf(tasks.CodeInvalidStore, "store %s is not a git repository: %v", abs, err)
@@ -241,10 +247,13 @@ func (s *Store) TaskDone(id int) (bool, error) {
 }
 
 // runGit executes git in the store root and returns stdout. Errors are
-// wrapped as git_failed with the command's stderr.
+// wrapped as git_failed with the command's stderr. The environment comes
+// from gitEnv, so GARNET_GITCONFIG (when set) isolates every invocation.
 func (s *Store) runGit(args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", s.Root}, args...)...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
+	cmd, err := s.gitCommand(args...)
+	if err != nil {
+		return "", err
+	}
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -262,8 +271,13 @@ func (s *Store) runGit(args ...string) (string, error) {
 func (s *Store) git(args ...string) (string, error) { return s.runGit(args...) }
 
 // gitCommand builds a git command in the store root without running it.
-func (s *Store) gitCommand(args ...string) *exec.Cmd {
+// The error is the git_failed validation error for a bad GARNET_GITCONFIG.
+func (s *Store) gitCommand(args ...string) (*exec.Cmd, error) {
+	env, err := gitEnv()
+	if err != nil {
+		return nil, err
+	}
 	cmd := exec.Command("git", append([]string{"-C", s.Root}, args...)...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
-	return cmd
+	cmd.Env = env
+	return cmd, nil
 }
