@@ -127,7 +127,29 @@ func TestResolve(t *testing.T) {
 	if !got.Routed || got.Agent != "ghost" || got.Model != "" || got.Rule != "r" || got.Budget.ToolCalls != 5 {
 		t.Fatalf("ghost resolve = %+v", got)
 	}
-	// No match -> unrouted zero resolution.
+	// No rule matches and the task has no explicit recommended agent:
+	// unrouted, zero resolution.
+	if explicit := p.Resolve(task("other", "L")); explicit.Routed || explicit != (Resolution{}) {
+		t.Fatalf("explicit-empty resolve = %+v", explicit)
+	}
+	withAgent := task("other", "L")
+	withAgent.Agent = "muse"
+	explicit := p.Resolve(withAgent)
+	wantExplicit := Resolution{Agent: "muse", Model: "vendor/muse", Routed: true, Explicit: true}
+	if explicit != wantExplicit {
+		t.Fatalf("explicit resolve = %+v, want %+v", explicit, wantExplicit)
+	}
+	// A rule still wins over the explicit field.
+	withAgent.Area, withAgent.Size = "glyph/text", "M"
+	if got := p.Resolve(withAgent); got.Rule != "conformance" || got.Explicit {
+		t.Fatalf("rule must win over explicit agent: %+v", got)
+	}
+	// A nil policy still honors the explicit agent, without a model.
+	var nilPolicy *Policy
+	if got := nilPolicy.Resolve(withAgent); !got.Routed || !got.Explicit || got.Agent != "muse" || got.Model != "" || got.Rule != "" {
+		t.Fatalf("nil policy explicit = %+v", got)
+	}
+	// No match and no explicit agent -> unrouted zero resolution.
 	if got := p.Resolve(task("other", "L")); got != (Resolution{}) || got.Routed {
 		t.Fatalf("unmatched resolve = %+v", got)
 	}
@@ -187,6 +209,8 @@ func TestDecodeRejectsInvalidPolicies(t *testing.T) {
 		{"duplicate rule", `{"schema":1,"rules":[{"name":"r","when":{"sizeAny":["S"]},"agent":"a"},{"name":"r","when":{"sizeAny":["M"]},"agent":"b"}]}`, "duplicated"},
 		{"rule without agent", `{"schema":1,"rules":[{"name":"r","when":{"sizeAny":["S"]}}]}`, "no agent"},
 		{"rule without when", `{"schema":1,"rules":[{"name":"r","agent":"a"}]}`, "no when conditions"},
+		{"empty when list", `{"schema":1,"rules":[{"name":"r","when":{"tagsAny":[]},"agent":"a"}]}`, "no when conditions"},
+		{"empty when value", `{"schema":1,"rules":[{"name":"r","when":{"areasAny":[""]},"agent":"a"}]}`, "empty value in when.areasAny"},
 		{"negative budget", `{"schema":1,"rules":[{"name":"r","when":{"sizeAny":["S"]},"agent":"a","budget":{"toolCalls":-1}}]}`, "negative budget"},
 		{"trailing data", `{"schema":1}{}`, "trailing data"},
 		{"not json", `{`, "unexpected EOF"},

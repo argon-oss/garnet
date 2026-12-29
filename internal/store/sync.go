@@ -118,6 +118,26 @@ func parseTrailers(raw string, e *LogEntry) {
 	}
 }
 
+// CommitInfo is the subset of commit metadata needed to verify that a
+// mutation produced the expected commit.
+type CommitInfo struct {
+	SHA     string
+	Subject string
+}
+
+// LastCommit returns the full SHA and subject of HEAD.
+func (s *Store) LastCommit() (CommitInfo, error) {
+	out, err := s.runGit("log", "-1", "--format=%H%x1f%s")
+	if err != nil {
+		return CommitInfo{}, err
+	}
+	sha, subject, ok := strings.Cut(strings.TrimSpace(out), "\x1f")
+	if !ok {
+		return CommitInfo{}, tasks.Errorf(tasks.CodeGitFailed, "unexpected git log output %q", out)
+	}
+	return CommitInfo{SHA: sha, Subject: subject}, nil
+}
+
 // Head returns the full SHA of HEAD.
 func (s *Store) Head() (string, error) {
 	out, err := s.runGit("rev-parse", "HEAD")

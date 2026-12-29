@@ -35,8 +35,9 @@ type Policy struct {
 
 // Defaults are the policy-wide defaults.
 type Defaults struct {
-	LeaseMinutes int `json:"lease_minutes"`
-	SyncEvery    int `json:"sync_every"`
+	LeaseMinutes   int    `json:"lease_minutes"`
+	SyncEvery      int    `json:"sync_every"`
+	DefaultProject string `json:"default_project"`
 }
 
 // Agent describes a known agent id.
@@ -69,11 +70,12 @@ type Budget struct {
 
 // Resolution is the routing decision for one task.
 type Resolution struct {
-	Agent  string `json:"agent"`
-	Model  string `json:"model"`
-	Rule   string `json:"rule"`
-	Budget Budget `json:"budget"`
-	Routed bool   `json:"routed"`
+	Agent    string `json:"agent"`
+	Model    string `json:"model"`
+	Rule     string `json:"rule"`
+	Budget   Budget `json:"budget"`
+	Routed   bool   `json:"routed"`
+	Explicit bool   `json:"explicit,omitempty"`
 }
 
 // LeaseDuration returns the default lease duration from the policy.
@@ -92,9 +94,17 @@ func (p *Policy) SyncEvery() int {
 	return p.Defaults.SyncEvery
 }
 
+// DefaultPolicy returns the policy used when routing.json is absent: no
+// rules (everything is unrouted) and the standard defaults. The result must
+// not be mutated.
+func DefaultPolicy() *Policy {
+	return &Policy{Schema: 1, Defaults: Defaults{LeaseMinutes: DefaultLeaseMinutes, SyncEvery: DefaultSyncEvery}, Agents: map[string]Agent{}}
+}
+
 // Load reads routing.json from storeRoot. A missing file is not an error: it
-// returns a nil policy that resolves everything as unrouted. A malformed or
-// invalid file returns an invalid_routing error.
+// returns a nil policy that resolves everything as unrouted and carries the
+// standard defaults (see DefaultLeaseMinutes, DefaultSyncEvery). A malformed
+// or invalid file returns an invalid_routing error.
 func Load(storeRoot string) (*Policy, error) {
 	path := filepath.Join(storeRoot, FileName)
 	data, err := os.ReadFile(path)
@@ -111,7 +121,8 @@ func Load(storeRoot string) (*Policy, error) {
 	return p, nil
 }
 
-// Decode strictly parses and validates a routing policy document.
+// Decode strictly parses and validates a routing policy document. Omitted
+// defaults are filled with DefaultLeaseMinutes and DefaultSyncEvery.
 func Decode(data []byte) (*Policy, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -125,7 +136,18 @@ func Decode(data []byte) (*Policy, error) {
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
+	p.applyDefaults()
 	return &p, nil
+}
+
+// applyDefaults fills omitted defaults (lease 60 minutes, sync every 5).
+func (p *Policy) applyDefaults() {
+	if p.Defaults.LeaseMinutes == 0 {
+		p.Defaults.LeaseMinutes = DefaultLeaseMinutes
+	}
+	if p.Defaults.SyncEvery == 0 {
+		p.Defaults.SyncEvery = DefaultSyncEvery
+	}
 }
 
 func (p *Policy) validate() error {
@@ -164,6 +186,13 @@ func (p *Policy) validate() error {
 		if len(r.When.TagsAny) == 0 && len(r.When.AreasAny) == 0 && len(r.When.SizeAny) == 0 {
 			return fmt.Errorf("rule %q has no when conditions", r.Name)
 		}
+		for key, vals := range map[string][]string{"tagsAny": r.When.TagsAny, "areasAny": r.When.AreasAny, "sizeAny": r.When.SizeAny} {
+			for _, v := range vals {
+				if strings.TrimSpace(v) == "" {
+					return fmt.Errorf("rule %q has an empty value in when.%s", r.Name, key)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -171,12 +200,12 @@ func (p *Policy) validate() error {
 // Matches reports whether rule r applies to task t: every non-empty when key
 // must match, and a key matches when at least one of its values is present
 // (tagsAny intersects the tags, areasAny contains the area, sizeAny contains
-// the size).
+// the size). Present but empty lists match nothing.
 func (r Rule) Matches(t *tasks.Task) bool {
 	if t == nil {
 		return false
 	}
-	if len(r.When.TagsAny) > 0 {
+	if r.When.TagsAny != nil {
 		hit := false
 		for _, tag := range r.When.TagsAny {
 			if slices.Contains(t.Tags, tag) {
@@ -188,10 +217,10 @@ func (r Rule) Matches(t *tasks.Task) bool {
 			return false
 		}
 	}
-	if len(r.When.AreasAny) > 0 && !slices.Contains(r.When.AreasAny, t.Area) {
+	if r.When.AreasAny != nil && !slices.Contains(r.When.AreasAny, t.Area) {
 		return false
 	}
-	if len(r.When.SizeAny) > 0 && !slices.Contains(r.When.SizeAny, t.Size) {
+	if r.When.SizeAny != nil && !slices.Contains(r.When.SizeAny, t.Size) {
 		return false
 	}
 	return true
@@ -210,17 +239,31 @@ func (p *Policy) Match(t *tasks.Task) *Rule {
 	return nil
 }
 
-// Resolve returns the routing decision for t. When no rule matches the result
-// has Routed=false and Agent/Model/Rule empty. When a rule matches, Model is
-// looked up from agents and Rule is the rule name.
+// Resolve returns the routing decision for t. Rules take precedence; when no
+// rule matches, an explicit recommended agent on the task (t.Agent) is used
+// with that agent's configured model when present (Routed=true,
+// Explicit=true). With neither, the result has Routed=false and empty
+// Agent/Model/Rule. When a rule matches, Model is looked up from agents and
+// Rule is the rule name.
 func (p *Policy) Resolve(t *tasks.Task) Resolution {
-	r := p.Match(t)
-	if r == nil {
+	if t == nil {
 		return Resolution{}
 	}
-	res := Resolution{Agent: r.Agent, Rule: r.Name, Budget: r.Budget, Routed: true}
-	if a, ok := p.Agents[r.Agent]; ok {
-		res.Model = a.Model
+	if r := p.Match(t); r != nil {
+		res := Resolution{Agent: r.Agent, Rule: r.Name, Budget: r.Budget, Routed: true}
+		if a, ok := p.Agents[r.Agent]; ok {
+			res.Model = a.Model
+		}
+		return res
 	}
-	return res
+	if t.Agent != "" {
+		res := Resolution{Agent: t.Agent, Routed: true, Explicit: true}
+		if p != nil {
+			if a, ok := p.Agents[t.Agent]; ok {
+				res.Model = a.Model
+			}
+		}
+		return res
+	}
+	return Resolution{}
 }

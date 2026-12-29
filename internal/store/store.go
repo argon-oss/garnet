@@ -124,15 +124,22 @@ func (s *Store) taskFiles() ([]string, error) {
 	return rels, nil
 }
 
-// ListTasks reads every task file in id order. Files that fail strict
-// decoding or validation are reported individually; valid tasks are still
-// returned so callers can show as much as possible.
-func (s *Store) ListTasks() ([]*tasks.Task, error) {
+// TaskFile pairs a task with its store-relative file path.
+type TaskFile struct {
+	Path string
+	Task *tasks.Task
+}
+
+// ListTaskFiles reads every task file in name order. Files that fail strict
+// decoding or validation are reported in the returned error while the valid
+// ones are still returned, so read-only callers can show what they can and
+// fail loudly at the same time.
+func (s *Store) ListTaskFiles() ([]TaskFile, error) {
 	rels, err := s.taskFiles()
 	if err != nil {
 		return nil, err
 	}
-	var out []*tasks.Task
+	var out []TaskFile
 	var errs []error
 	for _, rel := range rels {
 		t, err := tasks.ReadFile(s.TaskPath(rel), 4)
@@ -140,12 +147,22 @@ func (s *Store) ListTasks() ([]*tasks.Task, error) {
 			errs = append(errs, err)
 			continue
 		}
-		out = append(out, tasks.Prepare(t))
+		out = append(out, TaskFile{Path: rel, Task: tasks.Prepare(t)})
 	}
 	if len(errs) > 0 {
 		return out, errors.Join(errs...)
 	}
 	return out, nil
+}
+
+// ListTasks reads every valid task file in name order; see ListTaskFiles.
+func (s *Store) ListTasks() ([]*tasks.Task, error) {
+	files, err := s.ListTaskFiles()
+	out := make([]*tasks.Task, 0, len(files))
+	for _, f := range files {
+		out = append(out, f.Task)
+	}
+	return out, err
 }
 
 // findTaskFile locates the task file for id and returns its store-relative
