@@ -200,18 +200,20 @@ func (s *Service) cmdLog(args []string, g globals) (output, error) {
 // doctorFlags are the flags of the doctor command.
 var doctorFlags = []flagDef{
 	{name: "fix-lock", kind: flagBool},
+	{name: "init-gitconfig", kind: flagBool},
 }
 
 // DoctorReport is the JSON payload of the doctor command.
 type DoctorReport struct {
-	Store    string        `json:"store"`
-	Lock     *DoctorLock   `json:"lock"`
-	Fixed    bool          `json:"fixed"`
-	Dirty    []string      `json:"dirty"`
-	Branch   string        `json:"branch"`
-	Head     string        `json:"head"`
-	Origin   *DoctorOrigin `json:"origin"`
-	Problems []string      `json:"problems"`
+	Store    string             `json:"store"`
+	Lock     *DoctorLock        `json:"lock"`
+	Fixed    bool               `json:"fixed"`
+	Dirty    []string           `json:"dirty"`
+	Branch   string             `json:"branch"`
+	Head     string             `json:"head"`
+	Origin   *DoctorOrigin      `json:"origin"`
+	Git      *store.GitIdentity `json:"git"`
+	Problems []string           `json:"problems"`
 }
 
 // DoctorLock describes the lock file, when present.
@@ -239,6 +241,23 @@ func (s *Service) cmdDoctor(args []string, g globals) (output, error) {
 	}
 	if len(pos) > 0 {
 		return output{}, usagef("doctor takes no positional arguments, got %q", pos[0])
+	}
+	if p.boolean("init-gitconfig") {
+		// Initialization is independent of the store: it must work when
+		// GARNET_GITCONFIG points at a file that does not exist yet, which
+		// openStore would refuse. It never overwrites an existing file
+		// (store.InitGitConfig refuses with git_failed).
+		if p.boolean("fix-lock") {
+			return output{}, usagef("doctor: --fix-lock and --init-gitconfig cannot be used together")
+		}
+		path, created, err := store.InitGitConfig()
+		if err != nil {
+			return output{}, err
+		}
+		return output{
+			fields: map[string]any{"path": path, "created": created},
+			table:  fmt.Sprintf("created gitconfig: %s\n", path),
+		}, nil
 	}
 	st, err := s.openStore(g)
 	if err != nil {
@@ -306,6 +325,11 @@ func (s *Service) cmdDoctor(args []string, g globals) (output, error) {
 			report.Problems = append(report.Problems, fmt.Sprintf("branch is behind origin/main by %d commit(s)", tr.Behind))
 		}
 	}
+	identity, err := st.GitIdentity()
+	if err != nil {
+		return output{}, err
+	}
+	report.Git = &identity
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "store:  %s\n", report.Store)
@@ -331,6 +355,20 @@ func (s *Service) cmdDoctor(args []string, g globals) (output, error) {
 	} else {
 		b.WriteString("origin: no origin/main ref\n")
 	}
+	signWord := "off"
+	if report.Git.Sign {
+		signWord = "on"
+	}
+	gitLabel := "-"
+	if report.Git.UserName != "" || report.Git.UserEmail != "" {
+		gitLabel = fmt.Sprintf("%s <%s>", orDash(report.Git.UserName), orDash(report.Git.UserEmail))
+	}
+	fmt.Fprintf(&b, "git:    %s (signing %s)\n", gitLabel, signWord)
+	if report.Git.Config != "" {
+		fmt.Fprintf(&b, "gitcfg: %s (%s)\n", report.Git.Config, store.EnvGitConfig)
+	} else {
+		fmt.Fprintf(&b, "gitcfg: ambient (%s unset)\n", store.EnvGitConfig)
+	}
 	if len(report.Problems) > 0 {
 		b.WriteString("problems:\n")
 		for _, pr := range report.Problems {
@@ -342,7 +380,7 @@ func (s *Service) cmdDoctor(args []string, g globals) (output, error) {
 	return output{fields: map[string]any{
 		"store": report.Store, "lock": report.Lock, "fixed": report.Fixed,
 		"dirty": report.Dirty, "branch": report.Branch, "head": report.Head,
-		"origin": report.Origin, "problems": report.Problems,
+		"origin": report.Origin, "git": report.Git, "problems": report.Problems,
 	}, table: b.String()}, nil
 }
 

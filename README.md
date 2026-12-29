@@ -53,7 +53,7 @@ garnet cancel 2 --reason "superseded by 5"
 garnet ready 5 --area glyph/input --agent deepseek --size M \
   --priority P1 --accept "tests green"
 garnet log [2] [--json]
-garnet doctor [--fix-lock]
+garnet doctor [--fix-lock | --init-gitconfig]
 garnet sync [--sync-every 5] [--force] [--dry-run]
 ```
 
@@ -89,6 +89,15 @@ With `--json` every command prints `{"ok":true,...}` on stdout; refusals print
   trailers.
 - **Batch sync.** Every mutation is a local commit; the clone is pushed when
   it is ahead by N commits (default 5) or on `garnet sync`. Never force-push.
+- **Git identity.** When `GARNET_GITCONFIG` is set, every `git` subprocess
+  runs with `GIT_CONFIG_GLOBAL=<path>` and `GIT_CONFIG_NOSYSTEM=1`, so store
+  commits use that file's identity (e.g. the Argon bot, signing off) instead
+  of the caller's personal `~/.gitconfig`; a set-but-missing path fails with
+  `git_failed`. Unset, behavior is plain `git`. `garnet doctor` reports the
+  effective `user.name`/`user.email` and whether signing would run;
+  `garnet doctor --init-gitconfig` writes the default bot config to
+  `$GARNET_GITCONFIG` (else `~/.local/share/argon/gitconfig`) only when the
+  file does not exist, and refuses to overwrite.
 - **Routing is data.** A policy file maps task shape (area, size, tags,
   priority) to an agent, model and budget. The engine knows nothing about
   any particular project.

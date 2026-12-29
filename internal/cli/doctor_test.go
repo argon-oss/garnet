@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/argon-oss/garnet/internal/store"
 	"github.com/argon-oss/garnet/internal/tasks"
 )
 
@@ -142,5 +143,111 @@ func TestDoctorReportsDirtyTreeAndOrigin(t *testing.T) {
 	code, out, _ := f.run("doctor")
 	if code != 0 || !strings.Contains(out, "dirty:  routing.json, scratch.local") || !strings.Contains(out, "origin: ahead 1, behind 0 of origin/main") {
 		t.Fatalf("doctor table:\n%s", out)
+	}
+}
+
+// writeTempGitconfig writes a gitconfig file under t.TempDir() and returns
+// its path.
+func writeTempGitconfig(t *testing.T, name, email string, sign bool) string {
+	t.Helper()
+	signVal := "false"
+	if sign {
+		signVal = "true"
+	}
+	p := filepath.Join(t.TempDir(), "gitconfig")
+	content := "[user]\n\tname = " + name + "\n\temail = " + email + "\n[commit]\n\tgpgsign = " + signVal + "\n"
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestDoctorReportsGitIdentityFromGarnetGitconfig(t *testing.T) {
+	f := newFixture(t)
+	bot := writeTempGitconfig(t, "Bot Doctor", "bot-doctor@test", false)
+	hostile := writeTempGitconfig(t, "Hostile", "hostile@test", true)
+	t.Setenv("GIT_CONFIG_GLOBAL", hostile)
+	t.Setenv(store.EnvGitConfig, bot)
+
+	obj := f.ok("doctor")
+	gitInfo := obj["git"].(map[string]any)
+	if gitInfo["config"] != bot || gitInfo["userName"] != "Bot Doctor" || gitInfo["userEmail"] != "bot-doctor@test" || gitInfo["sign"] != false {
+		t.Fatalf("git = %v", gitInfo)
+	}
+	code, out, _ := f.run("doctor")
+	if code != 0 || !strings.Contains(out, "Bot Doctor <bot-doctor@test> (signing off)") || !strings.Contains(out, bot+" (GARNET_GITCONFIG)") {
+		t.Fatalf("doctor table:\n%s", out)
+	}
+}
+
+func TestDoctorReportsAmbientGitIdentityWhenUnset(t *testing.T) {
+	f := newFixture(t)
+	ambient := writeTempGitconfig(t, "Ambient Doctor", "ambient-doctor@test", true)
+	t.Setenv("GIT_CONFIG_GLOBAL", ambient)
+	t.Setenv(store.EnvGitConfig, "")
+
+	obj := f.ok("doctor")
+	gitInfo := obj["git"].(map[string]any)
+	if gitInfo["config"] != "" || gitInfo["userName"] != "Ambient Doctor" || gitInfo["userEmail"] != "ambient-doctor@test" || gitInfo["sign"] != true {
+		t.Fatalf("git = %v", gitInfo)
+	}
+	code, out, _ := f.run("doctor")
+	if code != 0 || !strings.Contains(out, "Ambient Doctor <ambient-doctor@test> (signing on)") || !strings.Contains(out, "ambient (GARNET_GITCONFIG unset)") {
+		t.Fatalf("doctor table:\n%s", out)
+	}
+}
+
+func TestDoctorInitGitconfig(t *testing.T) {
+	f := newFixture(t)
+	path := filepath.Join(t.TempDir(), "nested", "deep", "gitconfig")
+	t.Setenv(store.EnvGitConfig, path)
+
+	obj := f.ok("doctor", "--init-gitconfig")
+	if obj["path"] != path || obj["created"] != true {
+		t.Fatalf("init-gitconfig = %v", obj)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[user]\n\tname = Argon OSS\n\temail = bot@argon-oss.dev\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgSign = false\n[push]\n\tautoSetupRemote = true\n"
+	if string(data) != want {
+		t.Fatalf("created gitconfig = %q, want %q", data, want)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("gitconfig mode = %v, %v; want 0644", info.Mode().Perm(), err)
+	}
+	// A second run refuses with git_failed and never overwrites.
+	obj = f.fail(tasks.CodeGitFailed, "doctor", "--init-gitconfig")
+	if !strings.Contains(obj["error"].(string), path) || !strings.Contains(obj["error"].(string), "already exists") {
+		t.Fatalf("refusal = %v", obj["error"])
+	}
+	after, _ := os.ReadFile(path)
+	if string(after) != want {
+		t.Fatal("existing gitconfig was overwritten")
+	}
+	// --fix-lock and --init-gitconfig are mutually exclusive.
+	f.usage("doctor", "--init-gitconfig", "--fix-lock")
+	// Table mode prints the created path.
+	tablePath := filepath.Join(t.TempDir(), "table", "gitconfig")
+	t.Setenv(store.EnvGitConfig, tablePath)
+	code, out, _ := f.run("doctor", "--init-gitconfig")
+	if code != 0 || !strings.Contains(out, tablePath) {
+		t.Fatalf("init-gitconfig table code=%d out=%q", code, out)
+	}
+}
+
+func TestDoctorInitGitconfigDefaultPath(t *testing.T) {
+	f := newFixture(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(store.EnvGitConfig, "")
+	obj := f.ok("doctor", "--init-gitconfig")
+	want := filepath.Join(home, ".local", "share", "argon", "gitconfig")
+	if obj["path"] != want || obj["created"] != true {
+		t.Fatalf("init-gitconfig default = %v, want path %s", obj, want)
+	}
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("default gitconfig not created: %v", err)
 	}
 }

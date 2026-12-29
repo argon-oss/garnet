@@ -121,11 +121,15 @@ The result must have project, area, agent and at least one acceptance item.
 git log of commits touching tasks/ (or one task with an id), newest first,
 parsed from the Task/Agent/State/Reason trailers.
 `,
-	"doctor": `usage: garnet doctor [--fix-lock] [--json]
+	"doctor": `usage: garnet doctor [--fix-lock | --init-gitconfig] [--json]
 
-Report the store lock (holder and age), dirty working-tree files and
-ahead/behind relative to origin/main. --fix-lock removes the lock only when it
-is older than 10 minutes.
+Report the store lock (holder and age), dirty working-tree files,
+ahead/behind relative to origin/main and the effective git identity
+(user.name/user.email and whether commit signing would run, honoring
+$GARNET_GITCONFIG when set). --fix-lock removes the lock only when it is
+older than 10 minutes. --init-gitconfig writes the default bot gitconfig
+to $GARNET_GITCONFIG (else ~/.local/share/argon/gitconfig) only when the
+file does not exist; it refuses to overwrite.
 `,
 	"sync": `usage: garnet sync [--sync-every N] [--force] [--dry-run] [--json]
 
