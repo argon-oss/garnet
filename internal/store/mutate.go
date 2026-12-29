@@ -93,10 +93,12 @@ func (s *Store) ensureClean() error {
 // re-claims). Returning an error aborts without touching the file.
 type MutateFunc func(t *tasks.Task) (next *tasks.Task, changed bool, err error)
 
-// Update is the single atomic mutation protocol for task files. It takes the
-// store lock, requires a clean working tree, re-reads and validates the task
-// from disk, applies mutate to a copy, validates the result, writes canonical
-// JSON atomically, stages only that file and commits it. When any step after
+// Update is the single atomic mutation protocol for document files (tasks/
+// and ideas/). It takes the store lock, requires a clean working tree,
+// re-reads and validates the document from disk, applies mutate to a copy,
+// validates the result, writes canonical JSON atomically, stages only that
+// file (tasks/... or ideas/...) and commits it with the task N: subject
+// prefix and Task/Agent/State/Reason trailers. When any step after
 // the file write fails, the original file content is restored. The lock is
 // released when Update returns.
 func (s *Store) Update(id int, spec CommitSpec, mutate MutateFunc) (*tasks.Task, error) {
@@ -115,7 +117,7 @@ func (s *Store) Update(id int, spec CommitSpec, mutate MutateFunc) (*tasks.Task,
 	if err := s.ensureClean(); err != nil {
 		return nil, err
 	}
-	t, rel, err := s.LoadTask(id)
+	t, rel, err := s.LoadDocument(id)
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +134,9 @@ func (s *Store) Update(id int, spec CommitSpec, mutate MutateFunc) (*tasks.Task,
 	}
 	if !changed {
 		return tasks.Prepare(next), nil
+	}
+	if next.Kind != t.Kind {
+		return nil, tasks.Errorf(tasks.CodeInvalidTask, "mutation of task %d changed its kind from %s to %s", id, t.Kind, next.Kind)
 	}
 	if err := tasks.Validate(next); err != nil {
 		return nil, tasks.Errorf(tasks.CodeInvalidTask, "mutation of task %d produced an invalid task: %v", id, err)
@@ -223,7 +228,8 @@ func atomicWrite(path string, data []byte) error {
 // the store lock. The file name is derived from the task id and title slug;
 // if a file with the same name exists a numeric suffix is appended so nothing
 // is ever overwritten. A new task id must not already be taken by a file in
-// tasks/. Existing files are never modified. It returns the stored task
+// tasks/ or ideas/ (one shared id namespace). Existing files are never
+// modified. It returns the stored task
 // (with the allocated id) and the store-relative file path.
 func (s *Store) Create(t *tasks.Task, agent string) (*tasks.Task, string, error) {
 	if strings.TrimSpace(agent) == "" {
@@ -262,7 +268,8 @@ func (s *Store) Create(t *tasks.Task, agent string) (*tasks.Task, string, error)
 		return nil, "", tasks.Wrap(tasks.CodeInternal, err, "create tasks directory")
 	}
 
-	// The id must not be taken by any existing task file, whatever its slug.
+	// The id must not be taken by any existing document file (tasks/ or
+	// ideas/), whatever its slug.
 	if taken, err := s.idTaken(next.ID); err != nil {
 		return nil, "", err
 	} else if taken {
@@ -300,8 +307,9 @@ func (s *Store) Create(t *tasks.Task, agent string) (*tasks.Task, string, error)
 }
 
 // CheckDependencies validates the dependsOn list of task id: every
-// dependency must be an existing task document (kind task, not an idea),
-// must not be id itself, and the whole reachable graph must be acyclic. It
+// dependency must be an existing task document in tasks/ (kind task, not an
+// idea in ideas/ or a misplaced kind idea), must not be id itself, and the
+// whole reachable graph must be acyclic. It
 // is called before a task is created (Create) and when an inbox task is
 // promoted to ready (cmdReady), so a cycle can never make a task permanently
 // unclaimable.
@@ -311,12 +319,15 @@ func (s *Store) CheckDependencies(id int, deps []int) error {
 	}
 	depsOf := map[int][]int{id: deps}
 	load := func(n int) (*tasks.Task, error) {
-		t, _, err := s.LoadTask(n)
+		t, rel, err := s.LoadDocument(n)
 		if err != nil {
 			if tasks.CodeOf(err) == tasks.CodeNotFound {
 				return nil, tasks.Errorf(tasks.CodeNotFound, "dependency %d does not exist", n)
 			}
 			return nil, fmt.Errorf("check dependency %d: %w", n, err)
+		}
+		if t.Kind != tasks.KindTask || strings.HasPrefix(rel, "ideas/") {
+			return nil, tasks.Errorf(tasks.CodeInvalidTask, "dependency %d is an idea, not a task", n)
 		}
 		return t, nil
 	}
@@ -324,12 +335,8 @@ func (s *Store) CheckDependencies(id int, deps []int) error {
 		if dep == id {
 			return tasks.Errorf(tasks.CodeInvalidTask, "task %d cannot depend on itself", id)
 		}
-		t, err := load(dep)
-		if err != nil {
+		if _, err := load(dep); err != nil {
 			return err
-		}
-		if t.Kind != tasks.KindTask {
-			return tasks.Errorf(tasks.CodeInvalidTask, "dependency %d is a %s, not a task", dep, t.Kind)
 		}
 	}
 	// Iterative DFS over the graph; a node on the current path closes a cycle.
@@ -345,7 +352,7 @@ func (s *Store) CheckDependencies(id int, deps []int) error {
 		path = append(path, n)
 		next, ok := depsOf[n]
 		if !ok {
-			t, _, err := s.LoadTask(n)
+			t, _, err := s.LoadDocument(n)
 			if err != nil {
 				if tasks.CodeOf(err) == tasks.CodeNotFound {
 					return nil
@@ -386,11 +393,12 @@ func formatCycle(cycle []int) string {
 	return strings.Join(parts, " -> ")
 }
 
-// idTaken reports whether any task file name starts with the id. It reads the
-// directory rather than trusting NextID alone, so a caller that passes an
-// explicitly chosen id still cannot shadow an existing task.
+// idTaken reports whether any document file name in tasks/ or ideas/ starts
+// with the id. It reads the directories rather than trusting NextID alone, so
+// a caller that passes an explicitly chosen id still cannot shadow an existing
+// task or idea.
 func (s *Store) idTaken(id int) (bool, error) {
-	rels, err := s.taskFiles()
+	rels, err := s.documentFiles()
 	if err != nil {
 		return false, err
 	}

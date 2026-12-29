@@ -1,7 +1,6 @@
 package store
 
 import (
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -28,7 +27,7 @@ type LogEntry struct {
 func (s *Store) Log(id int) ([]LogEntry, error) {
 	args := []string{"log", "--format=%h%x1f%s%x1f%b%x1e"}
 	if id > 0 {
-		ids, err := s.findIdeaFiles(id)
+		ids, err := s.ideaFiles(id)
 		if err != nil {
 			return nil, err
 		}
@@ -67,22 +66,22 @@ func (s *Store) Log(id int) ([]LogEntry, error) {
 	return all, nil
 }
 
-// findIdeaFiles reports whether ideas/<id>-*.json exists. Task-scoped logs
-// include both tasks/ and ideas/ paths because git log pathspecs cannot
-// exclude one name pattern.
-func (s *Store) findIdeaFiles(id int) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(s.Root, "ideas"))
+// ideaFiles returns the ideas/<id>-*.json (or ideas/<id>.json) names for id.
+// Task-scoped logs include both tasks/ and ideas/ paths because git log
+// pathspecs cannot exclude one name pattern; the trailer parser then keeps
+// only commits for the requested id.
+func (s *Store) ideaFiles(id int) ([]string, error) {
+	rels, err := s.dirFiles("ideas")
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, tasks.Wrap(tasks.CodeInternal, err, "read ideas directory")
+		return nil, err
 	}
 	prefix := zeroPad(id) + "-"
+	exact := zeroPad(id) + ".json"
 	var out []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasPrefix(e.Name(), prefix) && strings.HasSuffix(e.Name(), ".json") {
-			out = append(out, e.Name())
+	for _, rel := range rels {
+		name := filepath.Base(rel)
+		if strings.HasPrefix(name, prefix) || name == exact {
+			out = append(out, name)
 		}
 	}
 	return out, nil

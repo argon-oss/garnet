@@ -209,8 +209,8 @@ type command struct {
 func (s *Service) commands() []command {
 	return []command{
 		{"add", "add a task in state inbox", (*Service).cmdAdd},
-		{"list", "list tasks", (*Service).cmdList},
-		{"show", "show one task in full", (*Service).cmdShow},
+		{"list", "list tasks and ideas", (*Service).cmdList},
+		{"show", "show one task or idea in full", (*Service).cmdShow},
 		{"next", "show the next ready task to work on", (*Service).cmdNext},
 		{"claim", "claim a ready task (ready -> claimed)", (*Service).cmdClaim},
 		{"renew", "extend the lease of a claimed task", (*Service).cmdRenew},
@@ -220,7 +220,7 @@ func (s *Service) commands() []command {
 		{"unblock", "unblock a task (blocked -> ready)", (*Service).cmdUnblock},
 		{"review", "request review (claimed -> review)", (*Service).cmdReview},
 		{"done", "mark a reviewed task done (review -> done)", (*Service).cmdDone},
-		{"cancel", "cancel a task with a reason", (*Service).cmdCancel},
+		{"cancel", "cancel a task or idea with a reason", (*Service).cmdCancel},
 		{"ready", "promote an inbox task to ready (triage)", (*Service).cmdReady},
 		{"log", "show commit history with task trailers", (*Service).cmdLog},
 		{"doctor", "check the store lock, working tree and origin", (*Service).cmdDoctor},

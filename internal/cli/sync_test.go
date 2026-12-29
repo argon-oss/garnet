@@ -361,7 +361,7 @@ func TestHelpMatchesCommandFlags(t *testing.T) {
 	// Every flag in every command's FlagSet must be documented in its help
 	// text, and every "--flag" mentioned in help must exist in the FlagSet.
 	flagSets := map[string][]flagDef{
-		"add": addFlags, "list": {{name: "state"}, {name: "project"}, {name: "agent"}},
+		"add": addFlags, "list": {{name: "state"}, {name: "project"}, {name: "agent"}, {name: "kind"}},
 		"show": nil, "next": nextFlags, "claim": claimFlags, "renew": renewFlags,
 		"release": releaseFlags, "reclaim": reclaimFlags, "block": blockFlags,
 		"unblock": {{name: "agent"}}, "review": reviewFlags, "done": {{name: "agent"}},

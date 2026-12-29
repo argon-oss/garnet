@@ -48,13 +48,15 @@ flags:
   --accept ITEM   acceptance item; repeatable
   --store PATH, --json
 `,
-	"list": `usage: garnet list [--state S] [--project P] [--agent A] [--json]
+	"list": `usage: garnet list [--kind task|idea] [--state S] [--project P] [--agent A] [--json]
 
-List task files in id order. Read-only.
+List documents from tasks/ and ideas/ in id order. --kind restricts the list
+to tasks or ideas; without it both kinds are listed. Read-only.
 `,
 	"show": `usage: garnet show <id> [--json]
 
-Show one task. With --json the stored task document is printed in full.
+Show one document (task from tasks/ or idea from ideas/) by id. With --json
+the stored document and its path are printed.
 `,
 	"next": `usage: garnet next [--project P] [--agent A] [--json]
 
@@ -111,7 +113,9 @@ completion; the reviewer goes into the Agent trailer.
 `,
 	"cancel": `usage: garnet cancel <id> --reason R [--agent A] [--json]
 
-Any non-terminal task -> cancelled. Reason is required (exit 2 otherwise).
+Any non-terminal document (task in tasks/ or idea in ideas/) -> cancelled.
+Reason is required (exit 2 otherwise). The file stays in its directory; the
+commit uses the task N: subject prefix and Task/Agent/State/Reason trailers.
 `,
 	"ready": `usage: garnet ready <id> [--agent A --area A --priority P --size S --accept ITEM] [--json]
 
@@ -120,8 +124,8 @@ The result must have project, area, agent and at least one acceptance item.
 `,
 	"log": `usage: garnet log [<id>] [--json]
 
-git log of commits touching tasks/ (or one task with an id), newest first,
-parsed from the Task/Agent/State/Reason trailers.
+git log of commits touching tasks/ or ideas/ (or one document with an id),
+newest first, parsed from the Task/Agent/State/Reason trailers.
 `,
 	"doctor": `usage: garnet doctor [--fix-lock | --init-gitconfig] [--json]
 

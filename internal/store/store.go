@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -110,65 +111,115 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
+// DocumentsDir returns the absolute path of a document directory ("tasks" or
+// "ideas").
+func (s *Store) DocumentsDir(dir string) string { return filepath.Join(s.Root, dir) }
+
 // TasksDir returns the absolute path of the tasks directory.
-func (s *Store) TasksDir() string { return filepath.Join(s.Root, "tasks") }
+func (s *Store) TasksDir() string { return s.DocumentsDir("tasks") }
+
+// IdeasDir returns the absolute path of the ideas directory.
+func (s *Store) IdeasDir() string { return s.DocumentsDir("ideas") }
 
 // TaskPath returns the absolute path of a store-relative path.
 func (s *Store) TaskPath(rel string) string { return filepath.Join(s.Root, filepath.FromSlash(rel)) }
 
-// taskFiles returns the store-relative paths of tasks/*.json sorted by name.
-func (s *Store) taskFiles() ([]string, error) {
-	entries, err := os.ReadDir(s.TasksDir())
+// documentDirs are the two directories holding document files. The location
+// is part of the document contract: tasks/ holds kind task, ideas/ holds kind
+// idea, and one id exists in at most one of them.
+var documentDirs = []string{"tasks", "ideas"}
+
+// dirFiles returns the store-relative paths of <dir>/*.json sorted by name.
+func (s *Store) dirFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(s.DocumentsDir(dir))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, tasks.Wrap(tasks.CodeInvalidStore, err, "read tasks directory")
+		return nil, tasks.Wrap(tasks.CodeInvalidStore, err, "read %s directory", dir)
 	}
 	var rels []string
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		rels = append(rels, "tasks/"+e.Name())
+		rels = append(rels, dir+"/"+e.Name())
 	}
 	return rels, nil
 }
 
-// TaskFile pairs a task with its store-relative file path.
-type TaskFile struct {
+// documentFiles returns the store-relative paths of tasks/*.json and
+// ideas/*.json, tasks first, each sorted by name.
+func (s *Store) documentFiles() ([]string, error) {
+	var all []string
+	for _, dir := range documentDirs {
+		rels, err := s.dirFiles(dir)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, rels...)
+	}
+	return all, nil
+}
+
+// DocumentFile pairs a document with its store-relative file path.
+type DocumentFile struct {
 	Path string
 	Task *tasks.Task
 }
 
-// ListTaskFiles reads every task file in name order. Files that fail strict
-// decoding or validation are reported in the returned error while the valid
-// ones are still returned, so read-only callers can show what they can and
-// fail loudly at the same time.
-func (s *Store) ListTaskFiles() ([]TaskFile, error) {
-	rels, err := s.taskFiles()
+// checkDocumentLocation enforces the location invariant: a file under tasks/
+// must have kind task and a file under ideas/ must have kind idea.
+func checkDocumentLocation(rel string, t *tasks.Task) error {
+	want := tasks.KindTask
+	if strings.HasPrefix(rel, "ideas/") {
+		want = tasks.KindIdea
+	}
+	if t.Kind != want {
+		return tasks.Errorf(tasks.CodeInvalidTask, "invalid document file %s: kind %s does not belong in %s/ (want kind %s)", rel, t.Kind, strings.SplitN(rel, "/", 2)[0], want)
+	}
+	return nil
+}
+
+// ListDocumentFiles reads every document file in both directories. Files that
+// fail strict decoding, validation or the location/kind rule are reported in
+// the returned error while the valid ones are still returned, so read-only
+// callers can show what they can and fail loudly at the same time. The result
+// is ordered by id, then path.
+func (s *Store) ListDocumentFiles() ([]DocumentFile, error) {
+	rels, err := s.documentFiles()
 	if err != nil {
 		return nil, err
 	}
-	var out []TaskFile
+	var out []DocumentFile
 	var errs []error
 	for _, rel := range rels {
 		t, err := tasks.ReadFile(s.TaskPath(rel), 4)
+		if err == nil {
+			err = checkDocumentLocation(rel, t)
+		}
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		out = append(out, TaskFile{Path: rel, Task: tasks.Prepare(t)})
+		out = append(out, DocumentFile{Path: rel, Task: tasks.Prepare(t)})
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Task.ID != out[j].Task.ID {
+			return out[i].Task.ID < out[j].Task.ID
+		}
+		return out[i].Path < out[j].Path
+	})
 	if len(errs) > 0 {
 		return out, errors.Join(errs...)
 	}
 	return out, nil
 }
 
-// ListTasks reads every valid task file in name order; see ListTaskFiles.
-func (s *Store) ListTasks() ([]*tasks.Task, error) {
-	files, err := s.ListTaskFiles()
+// ListDocuments reads every valid document file (tasks and ideas) in id
+// order; see ListDocumentFiles.
+func (s *Store) ListDocuments() ([]*tasks.Task, error) {
+	files, err := s.ListDocumentFiles()
 	out := make([]*tasks.Task, 0, len(files))
 	for _, f := range files {
 		out = append(out, f.Task)
@@ -176,17 +227,20 @@ func (s *Store) ListTasks() ([]*tasks.Task, error) {
 	return out, err
 }
 
-// findTaskFile locates the task file for id and returns its store-relative
-// path.
-func (s *Store) findTaskFile(id int) (string, error) {
-	rels, err := s.taskFiles()
+// findDocumentFile locates the file for id across tasks/ and ideas/ and
+// returns its store-relative path. An id defined in both directories is an
+// invalid_task naming both files; a missing id is not_found.
+func (s *Store) findDocumentFile(id int) (string, error) {
+	rels, err := s.documentFiles()
 	if err != nil {
 		return "", err
 	}
 	prefix := fmt.Sprintf("%04d-", id)
+	exact := fmt.Sprintf("%04d.json", id)
 	var matches []string
 	for _, rel := range rels {
-		if strings.HasPrefix(filepath.Base(rel), prefix) || filepath.Base(rel) == fmt.Sprintf("%04d.json", id) {
+		base := filepath.Base(rel)
+		if strings.HasPrefix(base, prefix) || base == exact {
 			matches = append(matches, rel)
 		}
 	}
@@ -200,9 +254,13 @@ func (s *Store) findTaskFile(id int) (string, error) {
 	}
 }
 
-// LoadTask reads and validates the task with the given id.
-func (s *Store) LoadTask(id int) (*tasks.Task, string, error) {
-	rel, err := s.findTaskFile(id)
+// LoadDocument reads and validates the document (task or idea) with the given
+// id. Lookup covers tasks/ and ideas/; the location must match the kind
+// declared in the JSON, and an id present in both directories is an
+// invalid_task. The returned path is store-relative ("tasks/..." or
+// "ideas/...").
+func (s *Store) LoadDocument(id int) (*tasks.Task, string, error) {
+	rel, err := s.findDocumentFile(id)
 	if err != nil {
 		return nil, "", err
 	}
@@ -210,12 +268,17 @@ func (s *Store) LoadTask(id int) (*tasks.Task, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	if err := checkDocumentLocation(rel, t); err != nil {
+		return nil, "", err
+	}
 	return tasks.Prepare(t), rel, nil
 }
 
-// NextID returns max(existing task ids) + 1 based on the file names in tasks/.
+// NextID returns max(existing document ids across tasks/ and ideas/) + 1.
+// The store has one id namespace per repository, so a new task id never
+// collides with an idea id.
 func (s *Store) NextID() (int, error) {
-	rels, err := s.taskFiles()
+	rels, err := s.documentFiles()
 	if err != nil {
 		return 0, err
 	}
@@ -238,17 +301,17 @@ func (s *Store) NextID() (int, error) {
 }
 
 // TaskDone reports whether task id exists and is in state done. A missing
-// task reports false with no error; an unreadable or invalid task file
-// returns that error.
+// task reports false with no error; an idea is never done, so it also reports
+// false; an unreadable or invalid file returns that error.
 func (s *Store) TaskDone(id int) (bool, error) {
-	t, _, err := s.LoadTask(id)
+	t, _, err := s.LoadDocument(id)
 	if err != nil {
 		if tasks.CodeOf(err) == tasks.CodeNotFound {
 			return false, nil
 		}
 		return false, err
 	}
-	return t.State == tasks.StateDone, nil
+	return t.Kind == tasks.KindTask && t.State == tasks.StateDone, nil
 }
 
 // runGit executes git in the store root and returns stdout. Errors are

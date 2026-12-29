@@ -168,9 +168,9 @@ func TestResolvePathPrecedence(t *testing.T) {
 
 func TestListTasksAndNextID(t *testing.T) {
 	s := openRepo(t, newRepo(t))
-	list, err := s.ListTasks()
+	list, err := s.ListDocuments()
 	if err != nil {
-		t.Fatalf("ListTasks: %v", err)
+		t.Fatalf("ListDocuments: %v", err)
 	}
 	if len(list) != 3 || list[0].ID != 1 || list[1].ID != 2 || list[2].ID != 3 {
 		t.Fatalf("unexpected list: %+v", list)
@@ -186,7 +186,7 @@ func TestListTasksReportsInvalidFileWithPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := openRepo(t, dir)
-	list, err := s.ListTasks()
+	list, err := s.ListDocuments()
 	if err == nil || tasks.CodeOf(err) != tasks.CodeInvalidTask {
 		t.Fatalf("expected invalid_task, got %v", err)
 	}
@@ -220,14 +220,14 @@ func TestNextIDWithGaps(t *testing.T) {
 
 func TestLoadTask(t *testing.T) {
 	s := openRepo(t, newRepo(t))
-	task, rel, err := s.LoadTask(2)
+	task, rel, err := s.LoadDocument(2)
 	if err != nil {
-		t.Fatalf("LoadTask: %v", err)
+		t.Fatalf("LoadDocument: %v", err)
 	}
 	if rel != "tasks/0002-event-handler-props.json" || task.ID != 2 || task.State != tasks.StateReady {
 		t.Fatalf("task=%+v rel=%s", task, rel)
 	}
-	if _, _, err := s.LoadTask(99); tasks.CodeOf(err) != tasks.CodeNotFound {
+	if _, _, err := s.LoadDocument(99); tasks.CodeOf(err) != tasks.CodeNotFound {
 		t.Fatalf("missing task: %v (%s)", err, tasks.CodeOf(err))
 	}
 }
@@ -262,7 +262,7 @@ func TestCreateRejectsIDOverflow(t *testing.T) {
 	if st := runGitT(t, dir, "status", "--porcelain"); st != "" {
 		t.Fatalf("store dirty after refused create: %q", st)
 	}
-	all, err := s.ListTasks()
+	all, err := s.ListDocuments()
 	if err != nil || len(all) != 4 {
 		t.Fatalf("ListTasks after refusal = %d, %v", len(all), err)
 	}
@@ -272,10 +272,10 @@ func TestCreateValidatesDependencies(t *testing.T) {
 	dir := newRepo(t)
 	reseed := func(files map[string]string, msg string) {
 		t.Helper()
-		if err := os.MkdirAll(filepath.Join(dir, "tasks"), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		for name, content := range files {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			writeFile(t, filepath.Join(dir, name), content)
 			runGitT(t, dir, "add", name)
 		}
@@ -298,7 +298,7 @@ func TestCreateValidatesDependencies(t *testing.T) {
 		"tasks/0001-a.json":    t1,
 		"tasks/0002-b.json":    t2,
 		"tasks/0003-c.json":    seedJSON(3, "C", tasks.StateReady),
-		"tasks/0004-idea.json": string(idea),
+		"ideas/0004-idea.json": string(idea),
 	}, "seed: dependency shapes")
 	s := openRepo(t, dir)
 	before := commitCount(t, dir)
@@ -316,8 +316,8 @@ func TestCreateValidatesDependencies(t *testing.T) {
 	if _, _, err := s.Create(newTask(99), "human"); tasks.CodeOf(err) != tasks.CodeNotFound {
 		t.Fatalf("missing dependency: %v (%s)", err, tasks.CodeOf(err))
 	}
-	// An idea is not a task dependency.
-	if _, _, err := s.Create(newTask(4), "human"); tasks.CodeOf(err) != tasks.CodeInvalidTask || !strings.Contains(err.Error(), "idea") {
+	// An idea in ideas/ is not a task dependency.
+	if _, _, err := s.Create(newTask(4), "human"); tasks.CodeOf(err) != tasks.CodeInvalidTask || !strings.Contains(err.Error(), "dependency 4 is an idea, not a task") {
 		t.Fatalf("idea dependency: %v (%s)", err, tasks.CodeOf(err))
 	}
 	// Depending on either member of the 1<->2 cycle closes a cycle 5 -> 1 -> 2 -> 1.
@@ -330,9 +330,20 @@ func TestCreateValidatesDependencies(t *testing.T) {
 	if st := runGitT(t, dir, "status", "--porcelain"); st != "" {
 		t.Fatalf("store dirty after refused creates: %q", st)
 	}
-	// The dependency graph is fine for task 3 (no deps).
-	if _, _, err := s.Create(newTask(3), "human"); err != nil {
-		t.Fatalf("acyclic dependency: %v", err)
+	// The next id skips the idea id 4 (max across tasks/ and ideas/) and is 5.
+	if id, err := s.NextID(); err != nil || id != 5 {
+		t.Fatalf("NextID with idea 4 = %d, %v; want 5", id, err)
+	}
+	// An explicit id taken by an idea is refused.
+	explicit := newTask()
+	explicit.ID = 4
+	if _, _, err := s.Create(explicit, "human"); tasks.CodeOf(err) != tasks.CodeInvalidTask || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("explicit idea id: %v (%s)", err, tasks.CodeOf(err))
+	}
+	// The dependency graph is fine for task 3 (no deps); it allocates id 5.
+	created, rel, err := s.Create(newTask(3), "human")
+	if err != nil || created.ID != 5 || rel != "tasks/0005-new.json" {
+		t.Fatalf("acyclic dependency: id=%d rel=%s err=%v", created.ID, rel, err)
 	}
 }
 
@@ -536,7 +547,7 @@ func TestUpdateClaimHappyPath(t *testing.T) {
 		}
 	}
 	// Disk content is canonical and re-readable, and the store is clean.
-	onDisk, _, err := s.LoadTask(2)
+	onDisk, _, err := s.LoadDocument(2)
 	if err != nil {
 		t.Fatalf("LoadTask after update: %v", err)
 	}
@@ -731,7 +742,7 @@ func TestUpdateRefusesInvalidTaskOnDisk(t *testing.T) {
 	}
 	runGitT(t, dir, "commit", "-q", "-am", "seed: corrupt state")
 	s := openRepo(t, dir)
-	if _, _, err := s.LoadTask(2); tasks.CodeOf(err) != tasks.CodeInvalidTask || !strings.Contains(err.Error(), "0002-event-handler-props.json") {
+	if _, _, err := s.LoadDocument(2); tasks.CodeOf(err) != tasks.CodeInvalidTask || !strings.Contains(err.Error(), "0002-event-handler-props.json") {
 		t.Fatalf("LoadTask on invalid file: %v", err)
 	}
 	_, err := s.Update(2, CommitSpec{Agent: "deepseek", Subject: "block"}, func(task *tasks.Task) (*tasks.Task, bool, error) {

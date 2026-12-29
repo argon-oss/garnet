@@ -120,8 +120,8 @@ func TestAddDependencyValidationAndIDLimit(t *testing.T) {
 	// An idea id cannot be a dependency.
 	f2 := newFixture(t)
 	idea := &tasks.Task{Schema: 1, ID: 7, Title: "An idea", Kind: tasks.KindIdea, State: tasks.StateInbox, Created: "2026-12-20", Updated: "2026-12-20"}
-	writeStoreFile(t, f2.dir, "tasks/0007-idea.json", taskJSON(t, idea))
-	git(t, f2.dir, "add", "tasks/0007-idea.json")
+	writeStoreFile(t, f2.dir, "ideas/0007-idea.json", taskJSON(t, idea))
+	git(t, f2.dir, "add", "ideas/0007-idea.json")
 	git(t, f2.dir, "commit", "-q", "-m", "seed: idea")
 	obj = f2.fail(tasks.CodeInvalidTask, "add", "Depends on idea", "--project", "glyph", "--depends", "7")
 	if !strings.Contains(obj["error"].(string), "idea") {

@@ -58,6 +58,9 @@ func Claim(t *Task, agent string, now time.Time, lease time.Duration, done DoneF
 	if lease <= 0 {
 		return nil, false, Errorf(CodeUsage, "lease must be positive")
 	}
+	if t.Kind != KindTask {
+		return nil, false, Errorf(CodeWrongState, "task %d is an idea; ideas are never claimed (only cancel applies)", t.ID)
+	}
 	now = now.UTC().Truncate(time.Second)
 	switch t.State {
 	case StateClaimed:

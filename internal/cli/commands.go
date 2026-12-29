@@ -94,13 +94,16 @@ func (s *Service) cmdAdd(args []string, g globals) (output, error) {
 	return output{fields: map[string]any{"task": created, "path": rel}, table: table + rel + "\n"}, nil
 }
 
+// listFlags are the flags of the list command.
+var listFlags = []flagDef{
+	{name: "state", kind: flagString},
+	{name: "project", kind: flagString},
+	{name: "agent", kind: flagString},
+	{name: "kind", kind: flagString},
+}
+
 func (s *Service) cmdList(args []string, g globals) (output, error) {
-	names := []flagDef{
-		{name: "state", kind: flagString},
-		{name: "project", kind: flagString},
-		{name: "agent", kind: flagString},
-	}
-	pos, p, err := parseArgs(args, names)
+	pos, p, err := parseArgs(args, listFlags)
 	if err != nil {
 		return output{}, err
 	}
@@ -110,15 +113,22 @@ func (s *Service) cmdList(args []string, g globals) (output, error) {
 	if v := p.str("state"); v != "" && !tasks.State(v).Valid() {
 		return output{}, usagef("invalid state %q", v)
 	}
+	if v := p.str("kind"); v != "" && !tasks.Kind(v).Valid() {
+		return output{}, usagef("invalid kind %q (want task or idea)", v)
+	}
 	st, err := s.openStore(g)
 	if err != nil {
 		return output{}, err
 	}
-	files, listErr := st.ListTaskFiles()
+	files, listErr := st.ListDocumentFiles()
 	stateFilter, projectFilter, agentFilter := p.str("state"), p.str("project"), p.str("agent")
+	kindFilter := tasks.Kind(p.str("kind"))
 	rows := []taskRow{}
 	for _, f := range files {
 		t := f.Task
+		if kindFilter != "" && t.Kind != kindFilter {
+			continue
+		}
 		if stateFilter != "" && string(t.State) != stateFilter {
 			continue
 		}
@@ -131,8 +141,8 @@ func (s *Service) cmdList(args []string, g globals) (output, error) {
 		rows = append(rows, rowOf(t, f.Path))
 	}
 	if listErr != nil {
-		// Report the invalid files and fail: list must not hide a task that
-		// does not parse. In table mode the runner prints the error.
+		// Report the invalid files and fail: list must not hide a document
+		// that does not parse. In table mode the runner prints the error.
 		return output{}, listErr
 	}
 	tableRows := make([][]string, 0, len(rows))
@@ -170,12 +180,12 @@ func (s *Service) cmdShow(args []string, g globals) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	task, rel, err := st.LoadTask(id)
+	task, rel, err := st.LoadDocument(id)
 	if err != nil {
 		return output{}, err
 	}
 	if g.json {
-		return output{fields: map[string]any{"task": task}}, nil
+		return output{fields: map[string]any{"task": task, "path": rel}}, nil
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s  %s\n", tasks.Describe(task), rel)
@@ -265,7 +275,7 @@ func (s *Service) cmdClaim(args []string, g globals) (output, error) {
 	// Warn when the claiming agent differs from the routed one; the claim
 	// still proceeds (a human may override), and --force silences it. An
 	// unreadable task is left for Update to report.
-	if current, _, loadErr := st.LoadTask(id); loadErr == nil && !p.boolean("force") &&
+	if current, _, loadErr := st.LoadDocument(id); loadErr == nil && !p.boolean("force") &&
 		current.State == tasks.StateReady {
 		if res := policy.Resolve(current); res.Routed && res.Agent != agent {
 			s.warn("warning: task %d is routed to %s (rule %s); claiming as %s (use --force to silence)", id, res.Agent, ruleName(res), agent)

@@ -114,7 +114,7 @@ func (s *Service) cmdNext(args []string, g globals) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	all, listErr := st.ListTasks()
+	all, listErr := st.ListDocuments()
 	if listErr != nil {
 		return output{}, listErr
 	}
