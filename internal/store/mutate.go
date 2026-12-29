@@ -1,0 +1,323 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/argon-oss/garnet/internal/tasks"
+)
+
+// Trailers are the git commit trailers for a task mutation.
+type Trailers struct {
+	Task   int
+	Agent  string
+	State  tasks.State
+	Reason string
+}
+
+// String renders the trailers in the canonical order.
+func (t Trailers) String() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Task: %d\n", t.Task)
+	fmt.Fprintf(&b, "Agent: %s\n", t.Agent)
+	fmt.Fprintf(&b, "State: %s\n", t.State)
+	if r := singleLine(t.Reason); r != "" {
+		fmt.Fprintf(&b, "Reason: %s\n", r)
+	}
+	return b.String()
+}
+
+// CommitSpec describes the commit a mutation produces. State is taken from
+// the mutated task, not from the spec.
+type CommitSpec struct {
+	Agent   string
+	Subject string
+	Reason  string
+}
+
+// singleLine collapses whitespace and line breaks so a value is safe as one
+// commit or trailer line.
+func singleLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// DirtyFiles returns the repository-relative paths of tracked files with
+// uncommitted changes and of untracked files outside .git (which git never
+// lists itself). The list is empty for a clean working tree.
+func (s *Store) DirtyFiles() ([]string, error) {
+	out, err := s.runGit("status", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return nil, err
+	}
+	var dirty []string
+	for _, line := range strings.Split(out, "\n") {
+		if len(line) < 4 {
+			continue
+		}
+		p := strings.TrimSpace(line[3:])
+		if i := strings.Index(p, " -> "); i >= 0 {
+			p = p[i+4:]
+		}
+		p = strings.Trim(p, `"`)
+		if p == ".git" || strings.HasPrefix(p, ".git/") {
+			continue
+		}
+		dirty = append(dirty, p)
+	}
+	return dirty, nil
+}
+
+// ensureClean returns store_dirty listing the files when the working tree
+// has any change at all.
+func (s *Store) ensureClean() error {
+	dirty, err := s.DirtyFiles()
+	if err != nil {
+		return err
+	}
+	if len(dirty) > 0 {
+		return tasks.Errorf(tasks.CodeStoreDirty, "store has uncommitted changes: %s", strings.Join(dirty, ", "))
+	}
+	return nil
+}
+
+// MutateFunc transforms the task read from disk. Returning changed=false
+// makes Update a no-op that writes and commits nothing (used by idempotent
+// re-claims). Returning an error aborts without touching the file.
+type MutateFunc func(t *tasks.Task) (next *tasks.Task, changed bool, err error)
+
+// Update is the single atomic mutation protocol for task files. It takes the
+// store lock, requires a clean working tree, re-reads and validates the task
+// from disk, applies mutate to a copy, validates the result, writes canonical
+// JSON atomically, stages only that file and commits it. When any step after
+// the file write fails, the original file content is restored. The lock is
+// released when Update returns.
+func (s *Store) Update(id int, spec CommitSpec, mutate MutateFunc) (*tasks.Task, error) {
+	if strings.TrimSpace(spec.Agent) == "" {
+		return nil, tasks.Errorf(tasks.CodeUsage, "commit for task %d requires an agent", id)
+	}
+	if strings.TrimSpace(spec.Subject) == "" {
+		return nil, tasks.Errorf(tasks.CodeUsage, "commit for task %d requires a subject", id)
+	}
+	unlock, err := s.AcquireLock(spec.Agent)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	if err := s.ensureClean(); err != nil {
+		return nil, err
+	}
+	t, rel, err := s.LoadTask(id)
+	if err != nil {
+		return nil, err
+	}
+	original, err := os.ReadFile(s.TaskPath(rel))
+	if err != nil {
+		return nil, tasks.Wrap(tasks.CodeInvalidTask, err, "read task file %s", rel)
+	}
+	next, changed, err := mutate(t)
+	if err != nil {
+		return nil, err
+	}
+	if next == nil {
+		return nil, tasks.Errorf(tasks.CodeInternal, "mutation for task %d returned no task", id)
+	}
+	if !changed {
+		return tasks.Prepare(next), nil
+	}
+	if err := tasks.Validate(next); err != nil {
+		return nil, tasks.Errorf(tasks.CodeInvalidTask, "mutation of task %d produced an invalid task: %v", id, err)
+	}
+	data, err := tasks.Encode(next)
+	if err != nil {
+		return nil, err
+	}
+	msg := fmt.Sprintf("task %d: %s", id, singleLine(spec.Subject))
+	trailers := Trailers{Task: id, Agent: spec.Agent, State: next.State, Reason: spec.Reason}
+	if err := s.commitFile(rel, data, original, msg, trailers); err != nil {
+		return nil, err
+	}
+	return tasks.Prepare(next), nil
+}
+
+// commitFile writes data to rel atomically, stages only rel, commits and
+// restores the original content when any step after the write fails.
+func (s *Store) commitFile(rel string, data, original []byte, subject string, trailers Trailers) error {
+	abs := s.TaskPath(rel)
+	restore := func() {
+		_, _ = s.runGit("reset", "-q", "--", rel)
+		_ = atomicWrite(abs, original)
+	}
+	if err := atomicWrite(abs, data); err != nil {
+		return err
+	}
+	if _, err := s.runGit("add", "--", rel); err != nil {
+		restore()
+		return err
+	}
+	if s.BeforeCommit != nil {
+		if err := s.BeforeCommit(); err != nil {
+			restore()
+			return err
+		}
+	}
+	if _, err := s.runGit("commit", "-q", "-m", subject, "-m", trailers.String(), "--", rel); err != nil {
+		restore()
+		return err
+	}
+	return nil
+}
+
+// atomicWrite writes data to a temporary file in the same directory, syncs
+// it and renames it over path.
+func atomicWrite(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".garnet-tmp-*")
+	if err != nil {
+		return tasks.Wrap(tasks.CodeInternal, err, "create temporary file in %s", dir)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		cleanup()
+		return tasks.Wrap(tasks.CodeInternal, err, "write %s", tmpName)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		cleanup()
+		return tasks.Wrap(tasks.CodeInternal, err, "sync %s", tmpName)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return tasks.Wrap(tasks.CodeInternal, err, "close %s", tmpName)
+	}
+	if err := os.Chmod(tmpName, 0o644); err != nil {
+		cleanup()
+		return tasks.Wrap(tasks.CodeInternal, err, "chmod %s", tmpName)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		return tasks.Wrap(tasks.CodeInternal, err, "rename %s to %s", tmpName, path)
+	}
+	return nil
+}
+
+// Create writes a new task file and commits it with the add message and
+// trailers. The file name is derived from the task id and title slug; if a
+// file with the same name exists a numeric suffix is appended so nothing is
+// ever overwritten. A new task id must not already be taken by a file in
+// tasks/, and concurrent creators that picked the same id cannot both win.
+// Existing files are never modified.
+func (s *Store) Create(t *tasks.Task, agent string) (string, error) {
+	if strings.TrimSpace(agent) == "" {
+		return "", tasks.Errorf(tasks.CodeUsage, "agent is required to create a task")
+	}
+	if err := tasks.Validate(t); err != nil {
+		return "", tasks.Errorf(tasks.CodeInvalidTask, "new task is invalid: %v", err)
+	}
+	data, err := tasks.Encode(t)
+	if err != nil {
+		return "", err
+	}
+	unlock, err := s.AcquireLock(agent)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if err := s.ensureClean(); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(s.TasksDir(), 0o755); err != nil {
+		return "", tasks.Wrap(tasks.CodeInternal, err, "create tasks directory")
+	}
+
+	// The id must not be taken by any existing task file, whatever its slug.
+	if taken, err := s.idTaken(t.ID); err != nil {
+		return "", err
+	} else if taken {
+		return "", tasks.Errorf(tasks.CodeInvalidTask, "task id %d already exists", t.ID)
+	}
+	// Choose a file name without ever clobbering an existing file.
+	base := fmt.Sprintf("%04d-%s", t.ID, Slugify(t.Title))
+	rel := "tasks/" + base + ".json"
+	for i := 2; ; i++ {
+		_, statErr := os.Lstat(s.TaskPath(rel))
+		if errors.Is(statErr, os.ErrNotExist) {
+			break
+		}
+		if statErr != nil {
+			return "", tasks.Wrap(tasks.CodeInternal, statErr, "stat %s", rel)
+		}
+		rel = fmt.Sprintf("tasks/%s-%d.json", base, i)
+	}
+	abs := s.TaskPath(rel)
+	if err := atomicWrite(abs, data); err != nil {
+		return "", err
+	}
+	msg := fmt.Sprintf("task %d: add %q", t.ID, singleLine(t.Title))
+	trailers := Trailers{Task: t.ID, Agent: agent, State: t.State}
+	if _, err := s.runGit("add", "--", rel); err != nil {
+		_ = os.Remove(abs)
+		return "", err
+	}
+	if _, err := s.runGit("commit", "-q", "-m", msg, "-m", trailers.String(), "--", rel); err != nil {
+		_ = os.Remove(abs)
+		_, _ = s.runGit("reset", "-q", "--", rel)
+		return "", err
+	}
+	return rel, nil
+}
+
+// idTaken reports whether any task file name starts with the id. It reads the
+// directory rather than trusting NextID alone, so a caller that passes an
+// explicitly chosen id still cannot shadow an existing task.
+func (s *Store) idTaken(id int) (bool, error) {
+	rels, err := s.taskFiles()
+	if err != nil {
+		return false, err
+	}
+	prefix := fmt.Sprintf("%04d", id)
+	for _, rel := range rels {
+		base := filepath.Base(rel)
+		if base == prefix+".json" || strings.HasPrefix(base, prefix+"-") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Slugify turns a title into a lowercase kebab-case slug of at most 40
+// characters, cut at a word boundary where possible.
+func Slugify(title string) string {
+	const maxLen = 40
+	var b strings.Builder
+	pendingDash := false
+	for _, r := range strings.ToLower(title) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			if pendingDash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			pendingDash = false
+			b.WriteRune(r)
+		default:
+			pendingDash = true
+		}
+	}
+	slug := b.String()
+	if len(slug) > maxLen {
+		cut := slug[:maxLen]
+		if i := strings.LastIndexByte(cut, '-'); i > maxLen/2 {
+			cut = cut[:i]
+		}
+		slug = strings.TrimRight(cut, "-")
+	}
+	if slug == "" {
+		return "untitled"
+	}
+	return slug
+}
