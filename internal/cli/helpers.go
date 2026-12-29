@@ -185,6 +185,7 @@ func BuildNewTask(in NewTaskInput, policy *routing.Policy) (*tasks.Task, error) 
 	date := in.Now.UTC().Format(tasks.DateLayout)
 	t := &tasks.Task{
 		Schema:     tasks.SchemaVersion,
+		ID:         1, // placeholder for validation; the store allocates the real id
 		Title:      title,
 		Kind:       tasks.KindTask,
 		State:      tasks.StateInbox,
@@ -198,11 +199,12 @@ func BuildNewTask(in NewTaskInput, policy *routing.Policy) (*tasks.Task, error) 
 		Created:    date,
 		Updated:    date,
 		Context:    strings.Join(in.Context, "\n\n"),
-		Acceptance: in.Acceptance,
+		Acceptance: dedupe(in.Acceptance),
 	}
 	if err := tasks.Validate(t); err != nil {
 		return nil, usagef("%v", err)
 	}
+	t.ID = 0
 	return t, nil
 }
 

@@ -29,14 +29,14 @@ type nextResult struct {
 // SelectNext walks ready tasks in queue order (priority P0 first, then
 // created date, then id) and returns the first one that is workable:
 // dependencies done, and either routed by a rule, explicitly assigned to an
-// agent, or (when allowUnrouted) matching the requested agent. Tasks with no
-// routing rule and no explicit agent are reported as unrouted and skipped.
-// When agent is non-empty only tasks whose resolved agent equals it qualify.
-// project, when non-empty, restricts candidates to that project.
-func SelectNext(tasks_ []*tasks.Task, policy *routing.Policy, project, agent string, done func(id int) bool, allowUnrouted bool) nextResult {
+// agent. Tasks with no routing rule and no explicit agent are reported as
+// unrouted and skipped. When agent is non-empty only tasks whose resolved
+// agent equals it qualify. project, when non-empty, restricts candidates to
+// that project. done reports whether a dependency is in state done.
+func SelectNext(all []*tasks.Task, policy *routing.Policy, project, agent string, done func(id int) bool) nextResult {
 	res := nextResult{Unrouted: []skipped{}, DepsUnmet: []skipped{}}
 	var candidates []*tasks.Task
-	for _, t := range tasks_ {
+	for _, t := range all {
 		if t.State != tasks.StateReady || t.Kind != tasks.KindTask {
 			continue
 		}
@@ -55,15 +55,17 @@ func SelectNext(tasks_ []*tasks.Task, policy *routing.Policy, project, agent str
 		}
 		return a.ID < b.ID
 	})
+	// Every candidate is examined so the skipped lists are complete; the
+	// first workable task in queue order wins.
 	for _, t := range candidates {
-		depErr := false
+		unmet := false
 		for _, dep := range t.DependsOn {
 			if !done(dep) {
-				depErr = true
+				unmet = true
 				break
 			}
 		}
-		if depErr {
+		if unmet {
 			res.DepsUnmet = append(res.DepsUnmet, skipped{ID: t.ID, Reason: fmt.Sprintf("dependsOn not done: %s", formatIDs(t.DependsOn))})
 			continue
 		}
@@ -75,10 +77,11 @@ func SelectNext(tasks_ []*tasks.Task, policy *routing.Policy, project, agent str
 		if agent != "" && rr.Agent != agent {
 			continue
 		}
-		res.Task = t
-		res.Routing = rr
-		res.Priority = t.Priority
-		return res
+		if res.Task == nil {
+			res.Task = t
+			res.Routing = rr
+			res.Priority = t.Priority
+		}
 	}
 	return res
 }
@@ -115,17 +118,15 @@ func (s *Service) cmdNext(args []string, g globals) (output, error) {
 	if listErr != nil {
 		return output{}, listErr
 	}
-	doneCache := map[int]bool{}
-	done := func(id int) bool {
-		if v, ok := doneCache[id]; ok {
-			return v
-		}
-		v, _ := st.TaskDone(id)
-		doneCache[id] = v
-		return v
+	// all was read from disk just now, so dependency state comes from the
+	// same snapshot; a missing dependency is not done.
+	doneState := make(map[int]bool, len(all))
+	for _, t := range all {
+		doneState[t.ID] = t.State == tasks.StateDone
 	}
+	done := func(id int) bool { return doneState[id] }
 	project, agent := p.str("project"), strings.TrimSpace(p.str("agent"))
-	res := SelectNext(all, policy, project, agent, done, false)
+	res := SelectNext(all, policy, project, agent, done)
 	for _, u := range res.Unrouted {
 		s.warn("unrouted: task %d: %s", u.ID, u.Reason)
 	}
@@ -263,6 +264,10 @@ func (s *Service) cmdDoctor(args []string, g globals) (output, error) {
 			}
 			dl.Removed = true
 			report.Fixed = true
+		} else if p.boolean("fix-lock") {
+			// A lock younger than 10 minutes is not stale and is never
+			// removed automatically.
+			return output{}, tasks.Errorf(tasks.CodeStoreLocked, "lock is held by %s (pid %d, age %s); it is not stale yet (stale after %s), run again later", dl.Agent, dl.PID, ago(lock.Age(now)), store.LockStaleAfter)
 		} else if dl.Stale {
 			report.Problems = append(report.Problems, fmt.Sprintf("lock %s by %s (pid %d) is stale (age %s); run `garnet doctor --fix-lock` to remove it", dl.Path, dl.Agent, dl.PID, ago(lock.Age(now))))
 		} else {

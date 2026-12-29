@@ -64,14 +64,6 @@ type output struct {
 	table  string
 }
 
-// silentError is a domain error already written to stderr by the command;
-// the runner reports it in JSON mode but does not print it again in table
-// mode.
-type silentError struct{ err error }
-
-func (e *silentError) Error() string { return e.err.Error() }
-func (e *silentError) Unwrap() error { return e.err }
-
 // Run executes one garnet invocation and returns the process exit code:
 // 0 success, 1 domain refusal, 2 usage error.
 func (s *Service) Run(args []string) int {
@@ -89,11 +81,16 @@ func (s *Service) Run(args []string) int {
 		return s.fail(err, g.json)
 	}
 	var out output
-	if g.help {
+	switch {
+	case g.help:
 		out, err = s.help(rest)
-	} else if len(rest) == 0 {
-		out = output{table: usageText}
-	} else {
+	case len(rest) == 0:
+		// No command: print the usage text and exit 2 (usage error).
+		if !g.json {
+			fmt.Fprint(s.Stderr, usageText)
+		}
+		return s.fail(usagef("no command given; run `garnet help`"), g.json)
+	default:
 		out, err = s.dispatch(rest, g)
 	}
 	if err != nil {
@@ -122,10 +119,9 @@ func exitCode(err error) (code string, status int) {
 func (s *Service) fail(err error, asJSON bool) int {
 	code, status := exitCode(err)
 	msg := err.Error()
-	var silent *silentError
 	if asJSON {
 		s.writeJSON(map[string]any{"ok": false, "code": code, "error": msg})
-	} else if !errors.As(err, &silent) {
+	} else {
 		fmt.Fprintf(s.Stderr, "error: %s\n", msg)
 	}
 	return status

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -108,12 +107,8 @@ func (s *Service) cmdList(args []string, g globals) (output, error) {
 		rows = append(rows, rowOf(t, f.Path))
 	}
 	if listErr != nil {
-		// Report every invalid file on stderr and fail: list must not hide
-		// a task that does not parse.
-		var te *tasks.Error
-		if errors.As(listErr, &te) {
-			return output{}, &silentError{err: listErr}
-		}
+		// Report the invalid files and fail: list must not hide a task that
+		// does not parse. In table mode the runner prints the error.
 		return output{}, listErr
 	}
 	tableRows := make([][]string, 0, len(rows))
@@ -246,7 +241,8 @@ func (s *Service) cmdClaim(args []string, g globals) (output, error) {
 	// Warn when the claiming agent differs from the routed one; the claim
 	// still proceeds (a human may override), and --force silences it. An
 	// unreadable task is left for Update to report.
-	if current, _, loadErr := st.LoadTask(id); loadErr == nil && !p.boolean("force") {
+	if current, _, loadErr := st.LoadTask(id); loadErr == nil && !p.boolean("force") &&
+		current.State == tasks.StateReady {
 		if res := policy.Resolve(current); res.Routed && res.Agent != agent {
 			s.warn("warning: task %d is routed to %s (rule %s); claiming as %s (use --force to silence)", id, res.Agent, ruleName(res), agent)
 		}
@@ -687,7 +683,7 @@ func (s *Service) cmdCancel(args []string, g globals) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	reason, id, err := splitReasonAndID(pos, "cancel")
+	id, reason, err := splitReasonAndID(pos, p, "cancel")
 	if err != nil {
 		return output{}, err
 	}
@@ -719,15 +715,28 @@ func (s *Service) cmdCancel(args []string, g globals) (output, error) {
 	}, nil
 }
 
-// splitReasonAndID accepts either "<id> [--reason R]" or a reason given as
-// the remaining positional words.
-func splitReasonAndID(pos []string, cmd string) (string, int, error) {
+// splitReasonAndID accepts either "<id> --reason R" or "<id> <reason...>".
+// Reason words are collapsed; a missing or blank reason is a usage error.
+func splitReasonAndID(pos []string, p *parsed, cmd string) (int, string, error) {
 	if len(pos) == 0 {
-		return "", 0, usagef("%s requires a task id", cmd)
+		return 0, "", usagef("%s requires a task id", cmd)
 	}
 	id, err := parseID(pos[0])
 	if err != nil {
-		return "", 0, err
+		return 0, "", err
 	}
-	return strings.Join(strings.Fields(strings.Join(pos[1:], " ")), " "), id, nil
+	var reason string
+	if p.has("reason") {
+		if len(pos) > 1 {
+			return 0, "", usagef("%s: unexpected argument %q after --reason", cmd, pos[1])
+		}
+		reason = p.str("reason")
+	} else {
+		reason = strings.Join(pos[1:], " ")
+	}
+	reason = strings.Join(strings.Fields(reason), " ")
+	if reason == "" {
+		return 0, "", usagef("%s requires a non-empty reason (--reason R)", cmd)
+	}
+	return id, reason, nil
 }
