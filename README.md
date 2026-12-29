@@ -19,9 +19,58 @@ whatever store you point it at (for Argon OSS that is the private
 [`hq`](https://github.com/argon-oss/hq) repository, cloned to
 `~/.local/share/argon/hq` by default).
 
-> **Status: placeholder.** The repositories and the data contract exist; the
-> CLI has not been implemented yet. This README freezes the intent and the
-> contract so the first implementation slice has a target.
+> **Status: MVP.** The task lifecycle, queue, routing, log, doctor and sync
+> commands below are implemented in Go (standard library only). `gate` and
+> `worktree` are reserved for the next slice.
+
+## Build
+
+```
+go build ./cmd/garnet
+```
+
+## Usage
+
+```
+# store selection: --store <path> (before or after the command), else
+# $GARNET_STORE, else ~/.local/share/argon/hq
+garnet --store /path/to/hq list --state ready
+garnet add "Wire event handler props" --project glyph --area glyph/input \
+  --agent deepseek --priority P1 --size M --tag input --tag dom \
+  --depends 1,2 --context "Why and constraints." --accept "typecheck green"
+garnet list [--state S] [--project P] [--agent A] [--json]
+garnet show 2 [--json]
+garnet next --project glyph [--agent deepseek] [--json]
+garnet claim 2 --agent deepseek [--lease 60m] [--force] [--json]
+garnet renew 2 --agent deepseek [--lease 60m]
+garnet release 2 --agent deepseek        # owner; or --agent human --force
+garnet reclaim 2 [--agent human]         # only after the lease expired
+garnet block 2 --agent deepseek "waiting on upstream parser"
+garnet unblock 2 --agent deepseek
+garnet review 2 --agent deepseek [--branch B] [--worktree W]
+garnet done 2 --agent savant
+garnet cancel 2 --reason "superseded by 5"
+garnet ready 5 --area glyph/input --agent deepseek --size M \
+  --priority P1 --accept "tests green"
+garnet log [2] [--json]
+garnet doctor [--fix-lock]
+garnet sync [--sync-every 5] [--force] [--dry-run]
+```
+
+`add` creates `tasks/NNNN-slug.json` in state `inbox` (id = max id + 1) and
+commits `task N: add "<title>"`. `claim` warns on stderr when `--agent`
+differs from the routed agent (`--force` silences it) and is idempotent for the
+same agent while the lease is unexpired (`alreadyClaimed: true`, no commit).
+`next` orders ready tasks by priority (P0 first), then created, then id,
+skips tasks with unfinished `dependsOn`, and reports unrouted tasks (no rule
+and no explicit agent) on stderr. `routing.json` also accepts `priorityAny`
+in `when`, matching the live store.
+
+With `--json` every command prints `{"ok":true,...}` on stdout; refusals print
+`{"ok":false,"code":"...","error":"..."}` and exit 1 (`wrong_state`,
+`lease_held`, `not_owner`, `lease_active`, `not_found`, `invalid_task`,
+`depends_unmet`, `store_locked`, `store_dirty`, `sync_conflict`, `git_failed`,
+...). Usage errors exit 2 with code `usage`.
 
 ## Design constraints
 
