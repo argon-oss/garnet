@@ -48,7 +48,7 @@ garnet reclaim 2 [--agent human]         # only after the lease expired
 garnet block 2 --agent deepseek "waiting on upstream parser"
 garnet unblock 2 --agent deepseek
 garnet review 2 --agent deepseek [--branch B] [--worktree W]
-garnet done 2 --agent savant
+garnet done 2 --agent muse
 garnet cancel 2 --reason "superseded by 5"
 garnet ready 5 --area glyph/input --agent deepseek --size M \
   --priority P1 --accept "tests green"
