@@ -5,8 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>garnet — agent workflow router for software projects | Argon OSS</title>
 <meta name="description" content="garnet is an MVP agent workflow router: a single Go standard-library binary over a git-backed JSON task store with atomic claims, leases, routing rules and append-only audit commits.">
-<link rel="icon" type="image/png" href="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v2/avatar/avatar-dark.png">
-<link rel="stylesheet" href="./site.css?v=ca15e2ac">
+<meta name="theme-color" content="#0e1116">
+<link rel="icon" href="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v3/favicon/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v3/favicon/favicon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v3/favicon/favicon-16.png">
+<link rel="apple-touch-icon" href="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v3/favicon/apple-touch-icon.png">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v3/design/argon.css">
 <meta property="og:type" content="website">
 <meta property="og:title" content="garnet — agent workflow router for software projects | Argon OSS">
 <meta property="og:description" content="One Go binary over a git-backed JSON task store: claims are locks, every state change is an audit commit, routing maps task shape to agent, model and budget.">
@@ -19,12 +23,12 @@
 <header class="site-header">
   <div class="wrap">
     <nav class="nav" aria-label="Main navigation">
-      <a class="brand" href="./index.html">
+      <a class="brand" href="./index.html" aria-current="page">
         <img src="https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v2/avatar/avatar-dark.png" alt="Argon OSS" width="34" height="34">
         <span><span class="brand-name">argon-oss</span> <span class="brand-sub">/ garnet</span></span>
       </a>
       <ul class="nav-links">
-        <li><a href="./index.html#features" aria-current="page">Features</a></li>
+        <li><a href="./index.html#features">Features</a></li>
         <li><a href="./commands.html">Commands</a></li>
         <li><a href="./architecture.html">Architecture</a></li>
         <li><a href="./roadmap.html">Status</a></li>
@@ -318,7 +322,7 @@ garnet sync [--sync-every 5] [--force] [--dry-run]</code></pre>
 
 <footer class="site-footer">
   <div class="wrap footer-inner">
-    <span>© 2026 Argon OSS</span>
+    <p>© 2026 Argon OSS · <a href="./LICENSE">Apache-2.0</a></p>
     <div class="footer-links">
       <a href="https://github.com/argon-oss">GitHub org</a>
       <a href="https://argon-oss.github.io/glyph/">glyph</a>

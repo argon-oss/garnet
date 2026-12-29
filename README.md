@@ -130,6 +130,8 @@ internal/cli/           flag parsing, command implementations, help and renderin
 go.mod                  module github.com/argon-oss/garnet, zero requires
 ```
 
+The `site/` pages load the shared stylesheet and favicon set pinned to `argon-cdn@v3`; `sh scripts/check-site.sh` enforces that invariant.
+
 Tests live next to the code as `*_test.go`; there is no `testdata/`
 directory. Tests are `go test ./...` against temporary git repositories created
 under `t.TempDir()`. The store format and state machine are specified in the `hq`
