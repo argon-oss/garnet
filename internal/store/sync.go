@@ -26,7 +26,7 @@ type LogEntry struct {
 // Log returns commits touching tasks (or one task when id > 0), newest
 // first, parsed from the Task/Agent/State/Reason trailers.
 func (s *Store) Log(id int) ([]LogEntry, error) {
-	args := []string{"log", "--format=%h%x1f%s%x1f%(trailers:only,unfold=true)%x1e"}
+	args := []string{"log", "--format=%h%x1f%s%x1f%b%x1e"}
 	if id > 0 {
 		ids, err := s.findIdeaFiles(id)
 		if err != nil {
@@ -96,13 +96,53 @@ func zeroPad(n int) string {
 	return s
 }
 
+// splitTrailer parses one "Key: value" trailer line. Keys are single tokens
+// of ASCII letters, digits and '-'; the colon must be followed by a space (or
+// end the line), following the git trailer convention.
+func splitTrailer(line string) (key, val string, ok bool) {
+	raw, rest, found := strings.Cut(line, ":")
+	if !found || raw == "" {
+		return "", "", false
+	}
+	for _, r := range raw {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+			return "", "", false
+		}
+	}
+	if rest != "" && !strings.HasPrefix(rest, " ") {
+		return "", "", false
+	}
+	return raw, strings.TrimSpace(rest), true
+}
+
+// parseTrailers fills e from the trailer block at the end of a commit body.
+// Garnet writes trailers contiguously, while the live hq history separates
+// them with blank lines (SCHEMA.md trailers); both forms are accepted. The
+// body is walked upward from the last non-blank line, blank lines between
+// trailers are skipped, and parsing stops at the first non-trailer line, so a
+// "Task: x" mentioned in prose is never read as a trailer. When a key repeats
+// the occurrence nearest the end of the message wins.
 func parseTrailers(raw string, e *LogEntry) {
-	for _, line := range strings.Split(raw, "\n") {
-		key, val, ok := strings.Cut(strings.TrimSpace(line), ":")
-		if !ok {
+	lines := strings.Split(raw, "\n")
+	seen := false
+	found := map[string]bool{}
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
 			continue
 		}
-		val = strings.TrimSpace(val)
+		key, val, ok := splitTrailer(line)
+		if !ok {
+			if !seen {
+				return
+			}
+			break
+		}
+		seen = true
+		if found[key] {
+			continue
+		}
+		found[key] = true
 		switch key {
 		case "Task":
 			if n, err := strconv.Atoi(val); err == nil {
@@ -116,26 +156,6 @@ func parseTrailers(raw string, e *LogEntry) {
 			e.Reason = val
 		}
 	}
-}
-
-// CommitInfo is the subset of commit metadata needed to verify that a
-// mutation produced the expected commit.
-type CommitInfo struct {
-	SHA     string
-	Subject string
-}
-
-// LastCommit returns the full SHA and subject of HEAD.
-func (s *Store) LastCommit() (CommitInfo, error) {
-	out, err := s.runGit("log", "-1", "--format=%H%x1f%s")
-	if err != nil {
-		return CommitInfo{}, err
-	}
-	sha, subject, ok := strings.Cut(strings.TrimSpace(out), "\x1f")
-	if !ok {
-		return CommitInfo{}, tasks.Errorf(tasks.CodeGitFailed, "unexpected git log output %q", out)
-	}
-	return CommitInfo{SHA: sha, Subject: subject}, nil
 }
 
 // GitOutput runs a read-only git command in the store root and returns its

@@ -373,6 +373,102 @@ func TestLogIncludesReasonAndTaskFilter(t *testing.T) {
 	}
 }
 
+func TestLogParsesBlankLineSeparatedTrailers(t *testing.T) {
+	dir := newRepo(t)
+	s := openRepo(t, dir)
+	// The live store separates trailers with blank lines; log must parse both
+	// that layout and the contiguous RFC-style block garnet writes.
+	writeFile(t, filepath.Join(dir, "tasks/0002-event-handler-props.json"), seedFile(2))
+	runGitT(t, dir, "commit", "-q", "-am", "task 2: claim by deepseek (lease 2026-12-29T07:20:00Z)\n\nTask: 2\n\nAgent: deepseek\n\nState: claimed")
+	// A body that mentions trailers in prose before the real trailing block.
+	writeFile(t, filepath.Join(dir, "tasks/0004-prose.json"), seedFile(4))
+	runGitT(t, dir, "add", "tasks/0004-prose.json")
+	runGitT(t, dir, "commit", "-q", "-m", "task 4: claim by muse\n\nTask: 4 is mentioned in prose.\nAgent: wrong\n\nTask: 4\nAgent: muse\nState: claimed\nReason: waiting on upstream")
+	for _, tc := range []struct {
+		subject, agent, state, reason string
+		task                          int
+	}{
+		{"task 2: claim by deepseek (lease 2026-12-29T07:20:00Z)", "deepseek", "claimed", "", 2},
+		{"task 4: claim by muse", "muse", "claimed", "waiting on upstream", 4},
+	} {
+		entries, err := s.Log(tc.task)
+		if err != nil {
+			t.Fatalf("Log(%d): %v", tc.task, err)
+		}
+		if len(entries) != 1 {
+			t.Fatalf("Log(%d) = %+v, want one entry", tc.task, entries)
+		}
+		e := entries[0]
+		if e.Subject != tc.subject || e.Task != tc.task || e.Agent != tc.agent || e.State != tc.state || e.Reason != tc.reason {
+			t.Fatalf("Log(%d) entry = %+v", tc.task, e)
+		}
+	}
+	// The seed commit has no trailers at all.
+	all, err := s.Log(0)
+	if err != nil {
+		t.Fatalf("Log(0): %v", err)
+	}
+	seed := all[len(all)-1]
+	if seed.Subject != "seed: store" || seed.Task != 0 || seed.Agent != "" || seed.State != "" || seed.Reason != "" {
+		t.Fatalf("seed entry = %+v", seed)
+	}
+	// The contiguous block written by Update still parses.
+	if _, err := s.Update(4, CommitSpec{Agent: "muse", Subject: "renew by muse"}, func(task *tasks.Task) (*tasks.Task, bool, error) {
+		next, err := tasks.Renew(task, "muse", t0.Add(-10*time.Minute), time.Hour)
+		return next, true, err
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	entries, err := s.Log(4)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("contiguous log = %+v, %v", entries, err)
+	}
+	if e := entries[0]; e.Agent != "muse" || e.State != "claimed" || e.Task != 4 || e.Reason != "" || e.Subject != "task 4: renew by muse" {
+		t.Fatalf("contiguous entry = %+v", e)
+	}
+}
+
+func TestParseTrailersTolerance(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want LogEntry
+	}{
+		{"live blank-line format", "task 2: claim\n\nTask: 2\n\nAgent: deepseek\n\nState: claimed\n", LogEntry{Task: 2, Agent: "deepseek", State: "claimed"}},
+		{"contiguous", "task 3: cancel\n\nTask: 3\nAgent: human\nState: cancelled\nReason: superseded by 5", LogEntry{Task: 3, Agent: "human", State: "cancelled", Reason: "superseded by 5"}},
+		{"no trailers", "seed: store\n", LogEntry{}},
+		{"prose only", "task 2: notes\n\nTask: 2 was discussed.\n\nAgent: nobody", LogEntry{Agent: "nobody"}},
+		{"prose before trailing block", "body\n\nTask: 9\nAgent: prose\n\nnot a trailer prose line\n\nTask: 2\nAgent: muse\nState: done", LogEntry{Task: 2, Agent: "muse", State: "done"}},
+		{"trailer after prose without block", "task 2: claim\n\nwe talked about Task: 7 and Agent: x", LogEntry{}},
+		{"key needs space after colon", "task 2: x\n\nTask:2", LogEntry{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var e LogEntry
+			parseTrailers(tc.body, &e)
+			if e.Task != tc.want.Task || e.Agent != tc.want.Agent || e.State != tc.want.State || e.Reason != tc.want.Reason {
+				t.Fatalf("parseTrailers(%q) = %+v, want %+v", tc.body, e, tc.want)
+			}
+		})
+	}
+}
+
+// seedFile renders a minimal claimed task file with the given id.
+func seedFile(id int) string {
+	t := &tasks.Task{
+		Schema: 1, ID: id, Title: "Task", Kind: tasks.KindTask, State: tasks.StateClaimed,
+		Project: "glyph", Area: "glyph/input", Agent: "deepseek",
+		ClaimedBy: tasks.CloneString("muse"), ClaimedAt: tasks.CloneString("2026-12-28T09:00:00Z"),
+		LeaseUntil: tasks.CloneString("2026-12-28T10:00:00Z"),
+		Created:    "2026-12-20", Updated: "2026-12-20", Acceptance: []string{"ok"},
+	}
+	data, err := tasks.Encode(t)
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
+}
+
 func TestTrackingStatusAndHead(t *testing.T) {
 	bare, clone := makeBareOrigin(t)
 	s := openRepo(t, clone)
