@@ -2,6 +2,9 @@
 # Enforce the shared argon-cdn v3 design bundle invariant on every published page.
 set -eu
 
+# Always resolve the site relative to the repository root, not the caller's cwd.
+cd "$(dirname "$0")/.."
+
 STYLESHEET='https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v3/design/argon.css'
 FAVICON_ICO='https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v3/favicon/favicon.ico'
 FAVICON_32='https://cdn.jsdelivr.net/gh/argon-oss/argon-cdn@v3/favicon/favicon-32.png'
