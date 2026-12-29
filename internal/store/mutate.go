@@ -218,42 +218,49 @@ func atomicWrite(path string, data []byte) error {
 }
 
 // Create writes a new task file and commits it with the add message and
-// trailers. The file name is derived from the task id and title slug; if a
-// file with the same name exists a numeric suffix is appended so nothing is
-// ever overwritten. A new task id must not already be taken by a file in
-// tasks/, and concurrent creators that picked the same id cannot both win.
-// Existing files are never modified.
-func (s *Store) Create(t *tasks.Task, agent string) (string, error) {
+// trailers. When t.ID is zero the id max(existing ids)+1 is allocated under
+// the store lock. The file name is derived from the task id and title slug;
+// if a file with the same name exists a numeric suffix is appended so nothing
+// is ever overwritten. A new task id must not already be taken by a file in
+// tasks/. Existing files are never modified. It returns the stored task
+// (with the allocated id) and the store-relative file path.
+func (s *Store) Create(t *tasks.Task, agent string) (*tasks.Task, string, error) {
 	if strings.TrimSpace(agent) == "" {
-		return "", tasks.Errorf(tasks.CodeUsage, "agent is required to create a task")
-	}
-	if err := tasks.Validate(t); err != nil {
-		return "", tasks.Errorf(tasks.CodeInvalidTask, "new task is invalid: %v", err)
-	}
-	data, err := tasks.Encode(t)
-	if err != nil {
-		return "", err
+		return nil, "", tasks.Errorf(tasks.CodeUsage, "agent is required to create a task")
 	}
 	unlock, err := s.AcquireLock(agent)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	defer unlock()
 	if err := s.ensureClean(); err != nil {
-		return "", err
+		return nil, "", err
+	}
+	next := t.Clone()
+	if next.ID == 0 {
+		if next.ID, err = s.NextID(); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := tasks.Validate(next); err != nil {
+		return nil, "", tasks.Errorf(tasks.CodeInvalidTask, "new task is invalid: %v", err)
+	}
+	data, err := tasks.Encode(next)
+	if err != nil {
+		return nil, "", err
 	}
 	if err := os.MkdirAll(s.TasksDir(), 0o755); err != nil {
-		return "", tasks.Wrap(tasks.CodeInternal, err, "create tasks directory")
+		return nil, "", tasks.Wrap(tasks.CodeInternal, err, "create tasks directory")
 	}
 
 	// The id must not be taken by any existing task file, whatever its slug.
-	if taken, err := s.idTaken(t.ID); err != nil {
-		return "", err
+	if taken, err := s.idTaken(next.ID); err != nil {
+		return nil, "", err
 	} else if taken {
-		return "", tasks.Errorf(tasks.CodeInvalidTask, "task id %d already exists", t.ID)
+		return nil, "", tasks.Errorf(tasks.CodeInvalidTask, "task id %d already exists", next.ID)
 	}
 	// Choose a file name without ever clobbering an existing file.
-	base := fmt.Sprintf("%04d-%s", t.ID, Slugify(t.Title))
+	base := fmt.Sprintf("%04d-%s", next.ID, Slugify(next.Title))
 	rel := "tasks/" + base + ".json"
 	for i := 2; ; i++ {
 		_, statErr := os.Lstat(s.TaskPath(rel))
@@ -261,26 +268,26 @@ func (s *Store) Create(t *tasks.Task, agent string) (string, error) {
 			break
 		}
 		if statErr != nil {
-			return "", tasks.Wrap(tasks.CodeInternal, statErr, "stat %s", rel)
+			return nil, "", tasks.Wrap(tasks.CodeInternal, statErr, "stat %s", rel)
 		}
 		rel = fmt.Sprintf("tasks/%s-%d.json", base, i)
 	}
 	abs := s.TaskPath(rel)
 	if err := atomicWrite(abs, data); err != nil {
-		return "", err
+		return nil, "", err
 	}
-	msg := fmt.Sprintf("task %d: add %q", t.ID, singleLine(t.Title))
-	trailers := Trailers{Task: t.ID, Agent: agent, State: t.State}
+	msg := fmt.Sprintf("task %d: add %q", next.ID, singleLine(next.Title))
+	trailers := Trailers{Task: next.ID, Agent: agent, State: next.State}
 	if _, err := s.runGit("add", "--", rel); err != nil {
 		_ = os.Remove(abs)
-		return "", err
+		return nil, "", err
 	}
 	if _, err := s.runGit("commit", "-q", "-m", msg, "-m", trailers.String(), "--", rel); err != nil {
 		_ = os.Remove(abs)
 		_, _ = s.runGit("reset", "-q", "--", rel)
-		return "", err
+		return nil, "", err
 	}
-	return rel, nil
+	return tasks.Prepare(next), rel, nil
 }
 
 // idTaken reports whether any task file name starts with the id. It reads the

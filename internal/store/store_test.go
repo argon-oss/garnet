@@ -262,12 +262,15 @@ func TestCreateWritesCanonicalFileAndCommit(t *testing.T) {
 		Schema: 1, ID: 4, Title: "Add export API", Kind: tasks.KindTask, State: tasks.StateInbox,
 		Project: "glyph", Created: "2026-12-28", Updated: "2026-12-28",
 	}
-	rel, err := s.Create(task, "human")
+	created, rel, err := s.Create(task, "human")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if rel != "tasks/0004-add-export-api.json" {
-		t.Fatalf("rel = %s", rel)
+	if rel != "tasks/0004-add-export-api.json" || created.ID != 4 {
+		t.Fatalf("rel = %s id = %d", rel, created.ID)
+	}
+	if task.ID != 4 {
+		t.Fatalf("Create must not mutate its input, id = %d", task.ID)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, rel))
 	if err != nil {
@@ -306,7 +309,7 @@ func TestCreateNeverOverwritesExistingId(t *testing.T) {
 	mk := func(id int, title string) *tasks.Task {
 		return &tasks.Task{Schema: 1, ID: id, Title: title, Kind: tasks.KindTask, State: tasks.StateInbox, Project: "glyph", Created: "2026-12-28", Updated: "2026-12-28"}
 	}
-	rel, err := s.Create(mk(4, "Fix the build"), "human")
+	_, rel, err := s.Create(mk(4, "Fix the build"), "human")
 	if err != nil {
 		t.Fatalf("Create 4: %v", err)
 	}
@@ -315,16 +318,36 @@ func TestCreateNeverOverwritesExistingId(t *testing.T) {
 	}
 	orig, _ := os.ReadFile(filepath.Join(dir, rel))
 	// Same id, different title: still a duplicate id and must be refused.
-	if _, err := s.Create(mk(4, "Another title"), "human"); err == nil {
+	if _, _, err := s.Create(mk(4, "Another title"), "human"); err == nil {
 		t.Fatal("creating a task whose id already exists must fail")
 	}
 	// Same id and title: the existing file must not be overwritten.
-	if _, err := s.Create(mk(4, "Fix the build"), "human"); err == nil {
+	if _, _, err := s.Create(mk(4, "Fix the build"), "human"); err == nil {
 		t.Fatal("creating a duplicate id must fail")
 	}
 	after, _ := os.ReadFile(filepath.Join(dir, rel))
 	if string(after) != string(orig) {
 		t.Fatal("existing task file was overwritten")
+	}
+}
+
+func TestCreateAllocatesNextIDWhenZero(t *testing.T) {
+	dir := newRepo(t)
+	s := openRepo(t, dir)
+	// The seed store has ids 1..3, so the next allocated id is 4.
+	first, rel, err := s.Create(&tasks.Task{Schema: 1, Title: "First allocated", Kind: tasks.KindTask, State: tasks.StateInbox, Project: "glyph", Created: "2026-12-28", Updated: "2026-12-28"}, "human")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if first.ID != 4 || rel != "tasks/0004-first-allocated.json" {
+		t.Fatalf("id=%d rel=%s", first.ID, rel)
+	}
+	second, rel2, err := s.Create(&tasks.Task{Schema: 1, Title: "Second allocated", Kind: tasks.KindTask, State: tasks.StateInbox, Project: "glyph", Created: "2026-12-28", Updated: "2026-12-28"}, "human")
+	if err != nil {
+		t.Fatalf("Create second: %v", err)
+	}
+	if second.ID != 5 || rel2 != "tasks/0005-second-allocated.json" {
+		t.Fatalf("id=%d rel=%s", second.ID, rel2)
 	}
 }
 
@@ -335,7 +358,7 @@ func TestCreateRefusesDirtyStoreAndLockedStore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("wip"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Create(task, "human"); tasks.CodeOf(err) != tasks.CodeStoreDirty {
+	if _, _, err := s.Create(task, "human"); tasks.CodeOf(err) != tasks.CodeStoreDirty {
 		t.Fatalf("dirty store: %v (%s)", err, tasks.CodeOf(err))
 	}
 	if _, err := os.Stat(filepath.Join(dir, "tasks/0004-new.json")); !os.IsNotExist(err) {
@@ -347,7 +370,7 @@ func TestCreateRefusesDirtyStoreAndLockedStore(t *testing.T) {
 		t.Fatalf("AcquireLock: %v", err)
 	}
 	defer unlock()
-	if _, err := s.Create(task, "human"); tasks.CodeOf(err) != tasks.CodeStoreLocked {
+	if _, _, err := s.Create(task, "human"); tasks.CodeOf(err) != tasks.CodeStoreLocked {
 		t.Fatalf("locked store: %v (%s)", err, tasks.CodeOf(err))
 	}
 }
