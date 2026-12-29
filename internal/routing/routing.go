@@ -105,13 +105,6 @@ func (p *Policy) SyncEvery() int {
 	return p.Defaults.SyncEvery
 }
 
-// DefaultPolicy returns the policy used when routing.json is absent: no
-// rules (everything is unrouted) and the standard defaults. The result must
-// not be mutated.
-func DefaultPolicy() *Policy {
-	return &Policy{Schema: 1, Defaults: Defaults{LeaseMinutes: DefaultLeaseMinutes, SyncEvery: DefaultSyncEvery}, Agents: map[string]Agent{}}
-}
-
 // Load reads routing.json from storeRoot. A missing file is not an error: it
 // returns a nil policy that resolves everything as unrouted and carries the
 // standard defaults (see DefaultLeaseMinutes, DefaultSyncEvery). A malformed

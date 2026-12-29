@@ -17,14 +17,11 @@ const (
 	flagDuration
 )
 
-// flagDef declares one command flag.
+// flagDef declares one command flag. Names are matched as --name (or
+// --name=value); there are no single-letter aliases.
 type flagDef struct {
-	name   string
-	short  string
-	kind   flagKind
-	value  string // help placeholder
-	usage  string
-	repeat bool // StringSlice flags may be given more than once
+	name string
+	kind flagKind
 }
 
 // parsed holds the values of the flags given on the command line.
@@ -73,9 +70,6 @@ func parseArgs(args []string, defs []flagDef) ([]string, *parsed, error) {
 	for i := range defs {
 		d := &defs[i]
 		byName["--"+d.name] = d
-		if d.short != "" {
-			byName["-"+d.short] = d
-		}
 	}
 	p := &parsed{values: map[string][]string{}}
 	var positional []string
