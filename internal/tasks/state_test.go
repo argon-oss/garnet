@@ -209,6 +209,93 @@ func TestValidateAcceptsIdeaAndTerminalStates(t *testing.T) {
 	}
 }
 
+func TestValidateSchemaInvariants(t *testing.T) {
+	base := func(mut func(*Task)) *Task {
+		task := readyTask(1)
+		mut(task)
+		return task
+	}
+	claimed := func(mut func(*Task)) *Task {
+		return base(func(t *Task) {
+			t.State = StateClaimed
+			t.ClaimedBy = CloneString("deepseek")
+			t.ClaimedAt = CloneString("2026-12-28T10:00:00Z")
+			t.LeaseUntil = CloneString("2026-12-28T11:00:00Z")
+			if mut != nil {
+				mut(t)
+			}
+		})
+	}
+	idea := func(mut func(*Task)) *Task {
+		task := &Task{Schema: 1, ID: 1, Title: "An idea", Kind: KindIdea, State: StateInbox, Created: "2026-12-28", Updated: "2026-12-28"}
+		if mut != nil {
+			mut(task)
+		}
+		return task
+	}
+	withClaim := func(t *Task) {
+		t.ClaimedBy = CloneString("muse")
+		t.ClaimedAt = CloneString("2026-12-28T10:00:00Z")
+	}
+	cases := []struct {
+		name    string
+		task    *Task
+		wantErr string
+	}{
+		// Ideas have no project/acceptance and never leave inbox/cancelled.
+		{"idea with project", idea(func(t *Task) { t.Project = "glyph" }), "idea must not have project"},
+		{"idea with acceptance", idea(func(t *Task) { t.Acceptance = []string{"ok"} }), "idea must not have acceptance"},
+		{"idea ready", idea(func(t *Task) { t.State = StateReady }), "idea state must be inbox or cancelled"},
+		{"idea cancelled accepted", idea(func(t *Task) { t.State = StateCancelled }), ""},
+		// Ready requires a clear claim.
+		{"ready with claimedBy", base(func(t *Task) { t.ClaimedBy = CloneString("muse"); t.ClaimedAt = CloneString("2026-12-28T10:00:00Z") }), "state ready must have a clear claim"},
+		{"ready with lease", base(func(t *Task) { t.LeaseUntil = CloneString("2026-12-28T10:00:00Z") }), "leaseUntil"},
+		{"inbox with claim", base(func(t *Task) { t.State = StateInbox; withClaim(t) }), "state inbox must have a clear claim"},
+		// Claim fields are paired, and leaseUntil only exists while claimed.
+		{"claimedBy without claimedAt", base(func(t *Task) { t.ClaimedBy = CloneString("muse") }), "set together"},
+		{"claimedAt without claimedBy", base(func(t *Task) { t.ClaimedAt = CloneString("2026-12-28T10:00:00Z") }), "set together"},
+		{"empty claimedBy", claimed(func(t *Task) { t.ClaimedBy = CloneString("") }), "claimedBy must not be empty"},
+		{"review with lease", base(func(t *Task) { t.State = StateReview; withClaim(t); t.LeaseUntil = CloneString("2026-12-28T11:00:00Z") }), "leaseUntil"},
+		{"review without owner", base(func(t *Task) { t.State = StateReview }), "state review requires claimedBy and claimedAt"},
+		{"review with owner accepted", base(func(t *Task) { t.State = StateReview; withClaim(t) }), ""},
+		{"blocked with owner accepted", base(func(t *Task) { t.State = StateBlocked; withClaim(t) }), ""},
+		{"blocked without owner accepted", base(func(t *Task) { t.State = StateBlocked }), ""},
+		{"blocked with lease", base(func(t *Task) {
+			t.State = StateBlocked
+			withClaim(t)
+			t.LeaseUntil = CloneString("2026-12-28T11:00:00Z")
+		}), "leaseUntil"},
+		{"cancelled with owner accepted", base(func(t *Task) { t.State = StateCancelled; withClaim(t) }), ""},
+		{"cancelled without owner accepted", base(func(t *Task) { t.State = StateCancelled }), ""},
+		{"cancelled with lease", claimed(func(t *Task) { t.State = StateCancelled }), "leaseUntil"},
+		{"done with owner accepted", base(func(t *Task) { t.State = StateDone; t.DoneAt = CloneString("2026-12-28"); withClaim(t) }), ""},
+		{"done without owner accepted", base(func(t *Task) { t.State = StateDone; t.DoneAt = CloneString("2026-12-28") }), ""},
+		{"done with lease", base(func(t *Task) {
+			t.State = StateDone
+			t.DoneAt = CloneString("2026-12-28")
+			t.LeaseUntil = CloneString("2026-12-28T11:00:00Z")
+		}), "leaseUntil"},
+		// Timestamps must be UTC with a Z suffix.
+		{"claimedAt offset", claimed(func(t *Task) { t.ClaimedAt = CloneString("2026-12-28T13:00:00+03:00") }), "ending in Z"},
+		{"leaseUntil offset", claimed(func(t *Task) { t.LeaseUntil = CloneString("2026-12-28T14:00:00+03:00") }), "ending in Z"},
+		{"claimedAt missing zone", claimed(func(t *Task) { t.ClaimedAt = CloneString("2026-12-28T10:00:00") }), "ending in Z"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Validate(tc.task)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("expected valid, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestReadFileChecksNameAndId(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name string, task *Task) string {

@@ -11,13 +11,19 @@ func validPriority(p string) bool { return slices.Contains(Priorities, p) }
 
 func validSize(s string) bool { return slices.Contains(Sizes, s) }
 
-// validateTimestamp checks an optional RFC3339 UTC timestamp field.
+// validateTimestamp checks an optional RFC3339 timestamp field. SCHEMA.md
+// requires timestamps to be ISO-8601 UTC with a Z suffix, so an explicit
+// offset such as +03:00 is rejected even though time.Parse would accept it.
 func validateTimestamp(field string, v *string) error {
 	if v == nil {
 		return nil
 	}
-	if _, err := time.Parse(TimeLayout, *v); err != nil {
-		return fmt.Errorf("%s must be an RFC3339 UTC timestamp, got %q", field, *v)
+	s := *v
+	if !strings.HasSuffix(s, "Z") {
+		return fmt.Errorf("%s must be an RFC3339 UTC timestamp ending in Z, got %q", field, s)
+	}
+	if _, err := time.Parse(TimeLayout, s); err != nil {
+		return fmt.Errorf("%s must be an RFC3339 UTC timestamp, got %q", field, s)
 	}
 	return nil
 }
@@ -77,9 +83,58 @@ func Validate(t *Task) error {
 		return err
 	}
 
+	// SCHEMA.md "Invariants":
+	//  - state == claimed  <=>  claimedBy != null and leaseUntil != null.
+	//  - state == review keeps claimedBy from the last owner and clears
+	//    leaseUntil.
+	//  - state == blocked keeps its last owner until unblock/release: the
+	//    claim (claimedBy + claimedAt) is either both set (blocked from
+	//    claimed) or both null (blocked from ready), with leaseUntil null.
+	//  - state == ready requires project, area, agent and >= 1 acceptance
+	//    item and has a clear claim.
+	//  - state == done has doneAt and no lease; claimedBy/claimedAt may
+	//    remain from the last owner or be cleared, but stay paired.
+	//  - idea tasks have no project/acceptance and are never ready/claimed/
+	//    review/blocked/done; they are closed as cancelled when promoted.
+	// Across all states claimedBy and claimedAt are set together, and
+	// leaseUntil is only allowed while claimed.
+	if t.ClaimedBy != nil && *t.ClaimedBy == "" {
+		return fmt.Errorf("claimedBy must not be empty")
+	}
+	if (t.ClaimedBy == nil) != (t.ClaimedAt == nil) {
+		return fmt.Errorf("claimedBy and claimedAt must be set together")
+	}
+	if t.State != StateClaimed && t.LeaseUntil != nil {
+		return fmt.Errorf("state %s must not have leaseUntil", t.State)
+	}
+	if t.Kind == KindIdea {
+		if t.Project != "" {
+			return fmt.Errorf("idea must not have project")
+		}
+		if len(t.Acceptance) > 0 {
+			return fmt.Errorf("idea must not have acceptance")
+		}
+		if t.State != StateInbox && t.State != StateCancelled {
+			return fmt.Errorf("idea state must be inbox or cancelled, got %s", t.State)
+		}
+	}
+
 	switch t.State {
+	case StateInbox:
+		if t.ClaimedBy != nil || t.LeaseUntil != nil {
+			return fmt.Errorf("state inbox must have a clear claim")
+		}
+	case StateReady:
+		if t.ClaimedBy != nil {
+			return fmt.Errorf("state ready must have a clear claim")
+		}
+		if t.Kind == KindTask {
+			if t.Project == "" || t.Area == "" || t.Agent == "" || len(t.Acceptance) == 0 {
+				return fmt.Errorf("state ready requires project, area, agent and at least one acceptance item")
+			}
+		}
 	case StateClaimed:
-		if t.ClaimedBy == nil || *t.ClaimedBy == "" {
+		if t.ClaimedBy == nil {
 			return fmt.Errorf("state claimed requires claimedBy")
 		}
 		if t.LeaseUntil == nil {
@@ -89,23 +144,17 @@ func Validate(t *Task) error {
 			return fmt.Errorf("state claimed requires claimedAt")
 		}
 	case StateReview:
-		if t.LeaseUntil != nil {
-			return fmt.Errorf("state review must not have leaseUntil")
+		if t.ClaimedBy == nil || t.ClaimedAt == nil {
+			return fmt.Errorf("state review requires claimedBy and claimedAt from the last owner")
 		}
 	case StateBlocked:
-		if t.LeaseUntil != nil {
-			return fmt.Errorf("state blocked must not have leaseUntil")
-		}
-	case StateReady:
-		if t.Kind == KindTask {
-			if t.Project == "" || t.Area == "" || t.Agent == "" || len(t.Acceptance) == 0 {
-				return fmt.Errorf("state ready requires project, area, agent and at least one acceptance item")
-			}
-		}
+		// claimedBy/claimedAt are both set or both nil (checked above).
 	case StateDone:
 		if t.DoneAt == nil {
 			return fmt.Errorf("state done requires doneAt")
 		}
+	case StateCancelled:
+		// Claim provenance is optional but paired (checked above).
 	}
 	return nil
 }
