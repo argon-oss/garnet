@@ -82,7 +82,7 @@ func TestShowIdeaAndListKinds(t *testing.T) {
 	}
 	// Table output names the kind, state, title and path.
 	code, out, _ := f.run("show", "6")
-	if code != 0 || !strings.Contains(out, "task 6 (inbox, Idea six)") || !strings.Contains(out, "ideas/0006-idea-six.json") || !strings.Contains(out, "context for Idea six") {
+	if code != 0 || !strings.Contains(out, "idea 6 (inbox, Idea six)") || !strings.Contains(out, "ideas/0006-idea-six.json") || !strings.Contains(out, "context for Idea six") {
 		t.Fatalf("show table:\n%s", out)
 	}
 	// show on a nonexistent id is not_found.

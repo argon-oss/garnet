@@ -309,7 +309,13 @@ func deref(s *string) string {
 	return *s
 }
 
-// Describe returns a short human summary of t used in error messages.
+// Describe returns a short human summary of t: the document kind, id, state
+// and title, e.g. "task 12 (ready, ...)" or "idea 16 (inbox, ...)". It is a
+// human label only; commit subjects and trailers keep the "task N" prefix.
 func Describe(t *Task) string {
-	return fmt.Sprintf("task %d (%s, %s)", t.ID, t.State, t.Title)
+	kind := "task"
+	if t.Kind == KindIdea {
+		kind = string(KindIdea)
+	}
+	return fmt.Sprintf("%s %d (%s, %s)", kind, t.ID, t.State, t.Title)
 }
