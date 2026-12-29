@@ -83,6 +83,47 @@ func TestRuleMatches(t *testing.T) {
 	}
 }
 
+func TestMatchPriorityAny(t *testing.T) {
+	// The live store routes P0 tasks in selected areas to deepseek via
+	// priorityAny, combined with areasAny and sizeAny.
+	p, err := Decode([]byte(`{"schema":1,"rules":[
+	  {"name":"savant-review","when":{"tagsAny":["review"]},"agent":"savant"},
+	  {"name":"hard","when":{"priorityAny":["P0"],"areasAny":["glyph/input"],"sizeAny":["M","L"]},"agent":"deepseek"}
+	]}`))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	t0 := task("glyph/input", "M")
+	t0.Priority = "P0"
+	if got := p.Resolve(t0); got.Agent != "deepseek" || got.Rule != "hard" {
+		t.Fatalf("P0 input M: %+v", got)
+	}
+	t1 := task("glyph/input", "M")
+	t1.Priority = "P1"
+	if got := p.Resolve(t1); got.Routed {
+		t.Fatalf("P1 must not match hard: %+v", got)
+	}
+	t2 := task("glyph/input", "S")
+	t2.Priority = "P0"
+	if got := p.Resolve(t2); got.Routed {
+		t.Fatalf("P0 input S must not match hard: %+v", got)
+	}
+	// Priority rule alone applies to any area/size.
+	q, err := Decode([]byte(`{"schema":1,"rules":[{"name":"p0","when":{"priorityAny":["P0"]},"agent":"a"}]}`))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	anyP0 := task("other", "L")
+	anyP0.Priority = "P0"
+	if got := q.Resolve(anyP0); got.Rule != "p0" || got.Agent != "a" {
+		t.Fatalf("priority only: %+v", got)
+	}
+	// Invalid priority values are rejected at load time.
+	if _, err := Decode([]byte(`{"schema":1,"rules":[{"name":"r","when":{"priorityAny":["urgent"]},"agent":"a"}]}`)); err == nil || !strings.Contains(err.Error(), "unknown priority") {
+		t.Fatalf("bad priority: %v", err)
+	}
+}
+
 func TestMatchFirstMatchWins(t *testing.T) {
 	p := mustPolicy(t)
 	// "savant-review" precedes "review"; both would match a review+savant task.
@@ -227,7 +268,7 @@ func TestDecodeRejectsInvalidPolicies(t *testing.T) {
 		want string
 	}{
 		{"unknown top-level field", `{"schema":1,"rules":[],"bogus":1}`, "bogus"},
-		{"unknown when field", `{"schema":1,"rules":[{"name":"r","when":{"prioritiesAny":["P0"]},"agent":"a"}]}`, "prioritiesAny"},
+		{"unknown when field", `{"schema":1,"rules":[{"name":"r","when":{"kindAny":["task"]},"agent":"a"}]}`, "kindAny"},
 		{"unknown rule field", `{"schema":1,"rules":[{"name":"r","when":{"sizeAny":["S"]},"agent":"a","model":"m"}]}`, "model"},
 		{"bad schema", `{"schema":2}`, "schema must be 1"},
 		{"negative lease", `{"schema":1,"defaults":{"lease_minutes":-1}}`, "lease_minutes"},

@@ -56,13 +56,12 @@ type Rule struct {
 
 // When is the task shape a rule applies to. Every key present in the JSON
 // must match; values within a key are OR-ed. Keys absent from the JSON are
-// nil and do not constrain the rule. (The read live store also carries a
-// priorityAny key; it is deliberately not part of this frozen contract and
-// is rejected as an unknown field, as is any other unexpected key.)
+// nil and do not constrain the rule.
 type When struct {
-	TagsAny  []string `json:"tagsAny"`
-	AreasAny []string `json:"areasAny"`
-	SizeAny  []string `json:"sizeAny"`
+	TagsAny     []string `json:"tagsAny"`
+	AreasAny    []string `json:"areasAny"`
+	SizeAny     []string `json:"sizeAny"`
+	PriorityAny []string `json:"priorityAny"`
 }
 
 // Budget bounds the work an agent may spend on a routed task.
@@ -167,10 +166,10 @@ func (p *Policy) validate() error {
 		return fmt.Errorf("schema must be 1, got %d", p.Schema)
 	}
 	for _, r := range p.Rules {
-		if r.When.TagsAny == nil && r.When.AreasAny == nil && r.When.SizeAny == nil {
+		if r.When.TagsAny == nil && r.When.AreasAny == nil && r.When.SizeAny == nil && r.When.PriorityAny == nil {
 			return fmt.Errorf("rule %q has no when conditions", r.Name)
 		}
-		for key, vals := range map[string][]string{"tagsAny": r.When.TagsAny, "areasAny": r.When.AreasAny, "sizeAny": r.When.SizeAny} {
+		for key, vals := range map[string][]string{"tagsAny": r.When.TagsAny, "areasAny": r.When.AreasAny, "sizeAny": r.When.SizeAny, "priorityAny": r.When.PriorityAny} {
 			if vals == nil {
 				continue // key absent from the document: does not constrain
 			}
@@ -180,6 +179,17 @@ func (p *Policy) validate() error {
 			for _, v := range vals {
 				if strings.TrimSpace(v) == "" {
 					return fmt.Errorf("rule %q has an empty value in when.%s", r.Name, key)
+				}
+				if key == "priorityAny" {
+					valid := false
+					for _, pr := range tasks.Priorities {
+						if v == pr {
+							valid = true
+						}
+					}
+					if !valid {
+						return fmt.Errorf("rule %q has unknown priority %q in when.priorityAny", r.Name, v)
+					}
 				}
 			}
 		}
@@ -220,8 +230,9 @@ func (p *Policy) validate() error {
 // Matches reports whether rule r applies to task t: every non-empty when key
 // must match, and a key matches when at least one of its values is present
 // (tagsAny intersects the tags, areasAny contains the area, sizeAny contains
-// the size). A key that is absent (nil) does not constrain the rule; a key
-// present with an empty list matches nothing.
+// the size, priorityAny contains the priority). A key that is absent (nil)
+// does not constrain the rule; a key present with an empty list matches
+// nothing.
 func (r Rule) Matches(t *tasks.Task) bool {
 	if t == nil {
 		return false
@@ -242,6 +253,9 @@ func (r Rule) Matches(t *tasks.Task) bool {
 		return false
 	}
 	if r.When.SizeAny != nil && !slices.Contains(r.When.SizeAny, t.Size) {
+		return false
+	}
+	if r.When.PriorityAny != nil && !slices.Contains(r.When.PriorityAny, t.Priority) {
 		return false
 	}
 	return true
