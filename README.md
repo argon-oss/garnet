@@ -149,7 +149,7 @@ internal/cli/           flag parsing, command implementations, help and renderin
 go.mod                  module github.com/argon-oss/garnet, zero requires
 ```
 
-The `site/` pages load the shared stylesheet and favicon set pinned to `argon-cdn@v3`; `sh scripts/check-site.sh` enforces that invariant.
+The project site pages live in [`argon-oss/argon-oss.github.io`](https://github.com/argon-oss/argon-oss.github.io) under `garnet/` and load the shared stylesheet and favicon set pinned to `argon-cdn@v3`; the single guard in that repository (`sh scripts/check-site.sh`) enforces that invariant across all 9 pages.
 
 Tests live next to the code as `*_test.go`; there is no `testdata/`
 directory. Tests are `go test ./...` against temporary git repositories created
